@@ -7,6 +7,7 @@ from fastapi import FastAPI, WebSocket
 
 from src.database.connection import init_db, close_db
 from src.api.routes.tasks import router as tasks_router
+from src.api.routes.repositories import router as repositories_router
 from src.api.websocket import websocket_endpoint
 
 
@@ -34,6 +35,7 @@ app = FastAPI(
 
 # Include routers
 app.include_router(tasks_router)
+app.include_router(repositories_router)
 
 
 @app.get("/health")

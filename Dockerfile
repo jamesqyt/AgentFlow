@@ -31,6 +31,8 @@ FROM python:3.13-slim
 # Install runtime dependencies (needed for Postgres driver)
 RUN apt-get update && apt-get install -y \
     libpq5 \
+    git \
+    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

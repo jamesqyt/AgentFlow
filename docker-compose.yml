@@ -59,6 +59,7 @@ services:
     # We will point to the celery app instance later
     command: celery -A src.worker.celery_app worker --loglevel=info
     volumes:
+      - repository_data:/data/repositories
       - ./src:/app/src
       - ./logs:/app/logs
     env_file:
@@ -70,4 +71,5 @@ services:
         condition: service_healthy
 
 volumes:
+  repository_data:
   postgres_data:

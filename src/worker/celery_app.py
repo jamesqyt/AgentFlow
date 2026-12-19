@@ -22,6 +22,7 @@ celery_app = Celery(
 
 # Configure Celery
 celery_app.conf.update(
+    imports=("src.worker.repository_tasks",),
     task_serializer="json",
     accept_content=["json"],
     result_serializer="json",

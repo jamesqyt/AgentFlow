@@ -27,6 +27,32 @@ class Base(DeclarativeBase):
     pass
 
 
+class Repository(Base):
+    __tablename__ = "repositories"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    url: Mapped[str] = mapped_column(Text, unique=True)
+    revision: Mapped[str | None]
+    commit_sha: Mapped[str | None]
+    branches: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    tags: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    status: Mapped[str]
+    error: Mapped[str | None]
+    job_id: Mapped[uuid.UUID]
+    updated_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=text("NOW()"), onupdate=text("NOW()")
+    )
+
+
+class RepositorySnapshot(Base):
+    __tablename__ = "repository_snapshots"
+
+    repository_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    commit_sha: Mapped[str] = mapped_column(primary_key=True)
+    files: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
+
+
 class Task(Base):
     """
     Task model representing an agent workflow session.

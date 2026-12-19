@@ -4,6 +4,7 @@ import os
 from typing import Any
 from langchain_core.tools import tool
 from src.shared.llm_provider import get_llm
+from src.agents.web_search import web_search
 
 
 # Global counter for tracking flaky tool behavior (for testing)
@@ -85,6 +86,7 @@ def search_general(query: str) -> str:
 AVAILABLE_TOOLS = [
     llm_research,
     search_general,
+    web_search,
 ]
 
 
