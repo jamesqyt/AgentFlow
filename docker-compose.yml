@@ -38,6 +38,7 @@ services:
     ports:
       - "8000:8000"
     volumes:
+      - repository_data:/data/repositories:ro  # API 只能读取 Worker 已导入的仓库
       - ./src:/app/src  # Hot reloading for code changes
       - ./logs:/app/logs
     env_file:

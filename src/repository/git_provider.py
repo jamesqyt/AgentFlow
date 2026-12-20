@@ -19,6 +19,29 @@ class RepositoryError(Exception):
     """Public failure reason. Do not expose Git stderr or local paths."""
 
 
+class RestrictedPath(RepositoryError):
+    """禁止读取的路径，例如仓库外部路径或密钥文件。"""
+
+
+class SourceNotFound(RepositoryError):
+    """在指定版本中没有找到该文件。"""
+
+
+class SourceTooLarge(RepositoryError):
+    """文件超过单次读取上限。"""
+
+
+def check_path(path: str) -> None:
+    """列目录、搜索和读取共用同一套规则，避免通过搜索绕过读取限制。"""
+    parts = path.lower().split("/")
+    if (not path or "\\" in path or any(ord(c) < 32 for c in path)
+            or any(part in ("", ".", "..", ".git", ".ssh") or part.startswith(".env")
+                   for part in parts)
+            or parts[-1] in {"id_rsa", "id_ed25519", "credentials.json"}
+            or parts[-1].endswith((".key", ".pem", ".p12", ".pfx"))):
+        raise RestrictedPath("Invalid or restricted source location")
+
+
 def canonical_url(value: str) -> str:
     match = GITHUB.fullmatch(value.strip())
     if not match:
@@ -51,6 +74,7 @@ class Snapshot:
 
 class GitRepository:
     def __init__(self, repository_id: UUID, root: Path = ROOT):
+        self.repository_id = repository_id
         self.path = root / f"{repository_id.hex}.git"
 
     def git(self, *args: str, timeout: int = 20) -> bytes:
@@ -67,7 +91,12 @@ class GitRepository:
             ).stdout
         except subprocess.TimeoutExpired:
             raise RepositoryError("Git operation timed out") from None
-        except (OSError, subprocess.CalledProcessError):
+        except subprocess.CalledProcessError as exc:
+            # git grep 返回 1 表示正常执行但没有匹配项，不能当成 Git 故障。
+            if args[0] == "grep" and exc.returncode == 1:
+                return b""
+            raise RepositoryError("Git operation failed; check public access and revision") from None
+        except OSError:
             raise RepositoryError("Git operation failed; check public access and revision") from None
 
     def sync(self, url: str, revision: str | None) -> Snapshot:
@@ -108,18 +137,44 @@ class GitRepository:
         self.git("update-ref", "refs/snapshots/" + sha, sha)
         return Snapshot(sha, branches, tags, files)
 
+    def source_paths(self, sha: str, query: str | None = None) -> list[str]:
+        """只返回已固定版本中的普通文件。搜索时让 Git 先筛选文件名。"""
+        if not SHA.fullmatch(sha):
+            raise RepositoryError("Invalid commit")
+        ref = "refs/snapshots/" + sha
+        candidates = None
+        if query is not None:
+            # -F 按字面量匹配；-l 只取文件名，避免把大量源码直接读进内存。
+            raw = self.git("grep", "--no-textconv", "-I", "-F", "-l", "-z", "-e", query, ref, "--")
+            candidates = {item.partition(b":")[2] for item in raw.split(b"\0") if item}
+
+        paths = []
+        for entry in self.git("ls-tree", "-r", "-z", ref).split(b"\0"):
+            if not entry.startswith((b"100644 blob ", b"100755 blob ")):
+                continue  # 跳过符号链接、子模块和目录
+            name = entry.partition(b"\t")[2]
+            if candidates is not None and name not in candidates:
+                continue
+            try:
+                path = name.decode("utf-8")
+                check_path(path)
+            except (UnicodeDecodeError, RestrictedPath):
+                continue
+            paths.append(path)
+        return paths
+
     def read_text(self, sha: str, path: str) -> str:
-        if (not SHA.fullmatch(sha) or not path or "\\" in path or "\0" in path
-                or any(part in ("", ".", "..", ".git") or part.lower().startswith(".env")
-                       for part in path.split("/"))
-                or path.lower().endswith((".key", ".pem", ".p12"))):
-            raise RepositoryError("Invalid or restricted source location")
+        check_path(path)
+        if not SHA.fullmatch(sha):
+            raise RepositoryError("Invalid commit")
         entry = self.git("--literal-pathspecs", "ls-tree", "-z", "refs/snapshots/" + sha, "--", path)
+        if not entry:
+            raise SourceNotFound("File not found in snapshot")
         if not entry.startswith((b"100644 blob ", b"100755 blob ")):
-            raise RepositoryError("Not a regular file")
+            raise RestrictedPath("Not a regular file")
         oid = entry.split(b"\t", 1)[0].split()[2].decode()
         if int(self.git("cat-file", "-s", oid)) > MAX_FILE_BYTES:
-            raise RepositoryError("File exceeds 512 KiB")
+            raise SourceTooLarge("File exceeds 512 KiB")
         raw = self.git("cat-file", "blob", oid)
         if b"\0" in raw:
             raise RepositoryError("Binary file")
