@@ -49,7 +49,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -60,17 +60,51 @@ services:
     # We will point to the celery app instance later
     command: celery -A src.worker.celery_app worker --loglevel=info
     volumes:
+      - mcp_credentials:/run/agentflow:ro
+      - ./scripts:/app/scripts:ro
       - repository_data:/data/repositories
       - ./src:/app/src
       - ./logs:/app/logs
     env_file:
       - .env
     depends_on:
+      mcp-init:
+        condition: service_completed_successfully
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
 
+  # 一次性初始化：API 建表后创建数据库只读角色和服务凭证。
+  mcp-init:
+    build: .
+    command: python -m src.mcp_server.bootstrap
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+    volumes:
+      - mcp_credentials:/run/agentflow
+    depends_on:
+      api:
+        condition: service_healthy
+
+  repository-mcp:
+    build: .
+    command: python -m src.mcp_server.server
+    expose: ["8001"]
+    volumes:
+      - repository_data:/data/repositories:ro
+      - mcp_credentials:/run/agentflow:ro
+      - ./src:/app/src:ro
+    depends_on:
+      mcp-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1',8001),3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 8
+
 volumes:
+  mcp_credentials:
   repository_data:
   postgres_data:
