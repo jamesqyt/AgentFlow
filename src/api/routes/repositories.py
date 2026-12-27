@@ -9,8 +9,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import OperationalError
 
 from src.database.connection import get_sync_db
-from src.database.models import Repository, RepositorySnapshot
+from src.database.models import DocumentIndex, Repository, RepositorySnapshot
+from src.rag.indexer import indexes, prepare_index
 from src.repository.git_provider import canonical_url, validate_revision
+from src.worker.document_tasks import enqueue_index
 from src.worker.repository_tasks import import_repository
 
 router = APIRouter(prefix="/api/v1/repositories", tags=["repositories"])
@@ -127,3 +129,55 @@ def list_revisions(repository_id: UUID) -> list[SnapshotInfo]:
         lookup(db, repository_id)
         return list(db.scalars(select(RepositorySnapshot).where(RepositorySnapshot.repository_id == repository_id)
                                .order_by(RepositorySnapshot.created_at.desc())))
+
+
+class IndexRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    force: bool = False
+
+class IndexInfo(BaseModel):
+    repository_id: UUID
+    commit_sha: str
+    index_id: UUID
+    active_index_id: UUID | None
+    status: str
+    embedding_model: str
+    dimension: int
+    chunk_count: int
+    embedded_count: int
+    reused_count: int
+    skipped_files: int
+    error: str | None
+    updated_at: datetime
+
+INDEX_PATH = "/{repository_id}/revisions/{commit_sha}/index"
+
+@router.get(INDEX_PATH)
+def get_index(repository_id: UUID, commit_sha: str) -> IndexInfo:
+    """返回最近一次构建状态和实际生效的索引 ID，两者可能不同。"""
+    with get_sync_db() as db:
+        query = indexes(repository_id, commit_sha)
+        latest = db.scalar(query.order_by(DocumentIndex.created_at.desc()).limit(1))
+        if not latest:
+            raise HTTPException(404, "该版本尚未建立文档索引")
+        active = db.scalar(query.filter_by(is_active=True))
+        return IndexInfo(repository_id=repository_id, commit_sha=commit_sha, index_id=latest.id,
+                         active_index_id=active.id if active else None, status=latest.status,
+                         embedding_model=latest.embedding_model, dimension=latest.dimension,
+                         chunk_count=latest.chunk_count, embedded_count=latest.embedded_count,
+                         reused_count=latest.reused_count,
+                         skipped_files=len({item["path"] for item in latest.skipped}),
+                         error=latest.error, updated_at=latest.updated_at)
+
+
+@router.post(INDEX_PATH, status_code=202)
+def create_index(repository_id: UUID, commit_sha: str, request: IndexRequest | None = None) -> IndexInfo:
+    """复用已有索引或触发异步构建。force 只重建索引，仍复用相同的向量。"""
+    with get_sync_db() as db:
+        try:
+            index, created = prepare_index(db, repository_id, commit_sha, bool(request and request.force))
+        except LookupError:
+            raise HTTPException(404, "未登记该仓库版本") from None
+    if created and not enqueue_index(index.id):
+        raise HTTPException(503, "索引队列不可用")
+    return get_index(repository_id, commit_sha)

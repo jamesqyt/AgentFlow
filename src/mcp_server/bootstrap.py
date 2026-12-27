@@ -30,6 +30,8 @@ def main():
         cursor.execute("GRANT SELECT (id, url) ON repositories TO agentflow_mcp_reader")
         cursor.execute("GRANT SELECT (repository_id, commit_sha) ON repository_snapshots "
                        "TO agentflow_mcp_reader")
+        # 文档检索只读取已发布的索引和片段，索引构建仍由 Worker 负责。
+        cursor.execute("GRANT SELECT ON document_indexes, document_chunks TO agentflow_mcp_reader")
 
 
 if __name__ == "__main__":

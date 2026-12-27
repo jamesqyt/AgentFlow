@@ -1,10 +1,13 @@
 """Serialise updates to a repository, preserving the last successful snapshot."""
+import os
 from uuid import UUID
 
 from src.database.connection import get_sync_db
 from src.database.models import Repository, RepositorySnapshot
+from src.rag.indexer import prepare_index
 from src.repository.git_provider import GitRepository, RepositoryError
 from src.worker.celery_app import celery_app
+from src.worker.document_tasks import enqueue_index
 
 
 @celery_app.task
@@ -28,3 +31,11 @@ def import_repository(repository_id: str, job_id: str) -> None:
         repo.tags = snapshot.tags
         repo.status = "READY"
         repo.error = None
+
+        # 导入仓库后自动创建索引。
+        created = False
+        if os.getenv("RAG_AUTO_INDEX", "true").strip().lower() in {"true", "1", "yes"}:
+            db.flush()
+            index, created = prepare_index(db, key, snapshot.sha)
+    if created:
+        enqueue_index(index.id)

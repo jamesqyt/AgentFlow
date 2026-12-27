@@ -4,13 +4,13 @@ import os
 from collections.abc import AsyncGenerator
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import create_engine, inspect
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.orm import Session, sessionmaker
 
 from .models import Base
 
@@ -95,6 +95,17 @@ def get_sync_db():
         session.close()
 
 
+def create_tables(conn) -> None:
+    """创建新表，并为已存在的 v2 片段表补列。旧记录由索引版本检查隔离。"""
+    Base.metadata.create_all(conn)
+    # create_all 不会修改已有表。保留旧数据，重建时仍可复用对应向量。
+    columns = {column["name"] for column in inspect(conn).get_columns("document_chunks")}
+    for name, kind in (("body", "TEXT"), ("layout", "JSON")):
+        if name not in columns:
+            guard = "IF NOT EXISTS " if conn.dialect.name == "postgresql" else ""
+            conn.exec_driver_sql(f"ALTER TABLE document_chunks ADD COLUMN {guard}{name} {kind}")
+
+
 async def init_db() -> None:
     """
     Initialize database tables.
@@ -103,7 +114,7 @@ async def init_db() -> None:
     Call this on application startup.
     """
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(create_tables)
 
 
 async def close_db() -> None:

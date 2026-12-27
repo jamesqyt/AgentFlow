@@ -1,4 +1,4 @@
-# Step 03-C · 只读仓库 MCP 服务
+# 只读仓库 MCP 服务 · 源码与项目文档
 
 在项目根目录执行 `docker compose up -d --build`。API 建表后，一次性容器 mcp-init 初始化本地 PostgreSQL 专用角色 agentflow_mcp_reader 和凭证卷。mcp-init 正常退出的状态为 Exited (0)。服务使用项目默认的 db:5432/agent_db。如果改用外部数据库，请先调整读者连接和角色初始化方式。
 
@@ -10,7 +10,22 @@
 docker compose exec worker python -m scripts.demo_mcp_client b22a567c-50fe-43f4-a34d-4465e38ae969 4842c3478033543b68873f68f5e5205f50eba755
 ```
 
-脚本运行在 Worker 容器内，使用官方 SDK 发现和调用五个工具，不会提交 Celery 任务或调用大模型。预期能定位 search_general 的第 47 行及 run_workflow 的两处调用。
+脚本运行在 Worker 容器内，使用官方 SDK 发现六个工具。默认演示五个源码工具，不会提交 Celery 任务或调用大模型。预期能定位 search_general 的第 47 行及 run_workflow 的两处调用。
+
+## 查询文档并回查原文
+
+首次升级请执行 `docker compose up -d --build`，让 mcp-init 为读者账号补充 document_indexes 和 document_chunks 的 SELECT 权限，并重新创建带有检索配置的服务。仓库卷继续只读挂载。MCP 和 Worker 使用相同的向量模型、Qdrant 地址及检索阈值，MCP 只发起向量查询。当前 Compose 内网中的 Qdrant 没有按账号区分读写权限。
+
+按[文档索引说明](../rag/README.md)确认指定提交有生效索引。以下示例请替换为实际的仓库 ID 和完整 SHA。检索可能将问题及候选文档发送至配置的外部 Embedding 和 Rerank 服务。
+
+```powershell
+docker compose exec worker python -m scripts.demo_mcp_client <仓库UUID> <完整SHA> --query "任务暂停之后如何进行人工审批？"
+docker compose exec worker python -m scripts.demo_mcp_client <仓库UUID> <完整SHA> --query "如何配置支付宝支付回调？"
+```
+
+第一条演示会打印压缩正文、命中顺序、章节及原文链接，并调用 read_file 回查首条证据的实际选中区间。第二条在上游示例文档中应返回 empty。未登记版本返回 NOT_FOUND，已登记但没有生效索引返回 INDEX_NOT_READY。索引由 Worker 构建，查询不会触发重建。
+
+ToolManager 使用 `await manager.execute("search_docs", {"query": "如何审批？"})`。仅开放 query，默认 auto、最多 3 条、1200 Token。完整 ToolExecutionResult 保留原始片段和检索信息。构造模型上下文时只取 `data.context` 并提示降级或截断情况，用 `matches[].selected_ranges` 回查该次检索的引用。partial 即使没有片段也不能当作无匹配。文档说明和源码执行行为需分别核实。
 
 ## 在调查中使用
 
@@ -43,4 +58,4 @@ async def investigate(repository_id, commit_sha):
 docker compose run --rm --no-deps -T -v "${PWD}/tests:/app/tests:ro" -e PYTHONPATH=/app:/app/tests -e MCP_TEST_REPO=b22a567c-50fe-43f4-a34d-4465e38ae969 worker python -m unittest test_mcp_tools test_repository test_code_tools test_web_search
 ```
 
-不指定 MCP_TEST_REPO 时跳过真实仓库协议测试。脚本使用已有的只读快照，不创建测试仓库记录。
+不指定 MCP_TEST_REPO 时跳过真实仓库协议测试。额外传入 `-e MCP_TEST_DOCS_SHA=<已建索引的上游完整SHA>` 可启用在线文档测试，按上游 README 第 74 至 76 行验证审批示例。测试只读取已登记快照，不创建仓库或索引。

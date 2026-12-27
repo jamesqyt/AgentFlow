@@ -1,15 +1,17 @@
 """通过官方 SDK 提供无状态、只读的仓库工具。"""
 
+import os
 import secrets
 from pathlib import Path
 from uuid import UUID
 
-import psycopg2
 import uvicorn
 from anyio import to_thread
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent
+from sqlalchemy import URL, text
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import PlainTextResponse
 
 from src.repository.code_tools import CodeTools
@@ -21,6 +23,8 @@ from src.repository.git_provider import (
     SourceTooLarge,
 )
 from src.tools.schemas import ToolContext, ToolExecutionResult
+
+READER = "agentflow_mcp_reader"
 
 mcp = FastMCP(      # 创建MCP Server实例
     "AgentFlow Repository",
@@ -34,39 +38,59 @@ mcp = FastMCP(      # 创建MCP Server实例
 )
 
 
-def get_tools(context: ToolContext) -> CodeTools:
-    """验证仓库版本并创建 CodeTools.通过只读账号核实仓库与 SHA 的组合。"""
+def configure_reader():
+    """数据库模块在导入时创建连接池，必须先为独立 MCP 进程设置只读连接。"""
     password = Path("/run/agentflow/password").read_text().strip()
-    db = psycopg2.connect(host="db", dbname="agent_db", 
-                          user="agentflow_mcp_reader",
-                          password=password, connect_timeout=4)
-    try:
-        with db.cursor() as cursor:
-            cursor.execute(
-                "SELECT r.url FROM repositories r JOIN repository_snapshots s "
-                "ON r.id = s.repository_id WHERE r.id = %s AND s.commit_sha = %s",
-                (str(context.repository_id), context.commit_sha),
-            )
-            row = cursor.fetchone()
-    finally:
-        db.close()
-    if not row:
+    url = URL.create(
+        "postgresql", username=READER, password=password, host="db", database="agent_db",
+        query={"connect_timeout": "4"},
+    )
+    os.environ["DATABASE_URL"] = url.render_as_string(hide_password=False)
+
+    from src.database.connection import sync_engine
+
+    if sync_engine.url != url:
+        raise RuntimeError("MCP 数据库连接已提前初始化，请检查导入顺序")
+    with sync_engine.connect() as db:
+        if db.scalar(text("SELECT current_user")) != READER:
+            raise RuntimeError("MCP 未使用专用只读账号")
+
+
+def get_repository_url(context: ToolContext) -> str:
+    """源码和文档工具共用快照校验，访问未登记版本时不发起检索。"""
+    from src.database.connection import sync_engine
+
+    if sync_engine.url.username != READER:
+        raise RestrictedPath("MCP 只读连接未初始化")
+    with sync_engine.connect() as db:
+        url = db.scalar(
+            text("SELECT r.url FROM repositories r JOIN repository_snapshots s "
+                 "ON r.id = s.repository_id WHERE r.id = :repository_id "
+                 "AND s.commit_sha = :commit_sha"),
+            context.model_dump(),
+        )
+    if not url:
         raise SourceNotFound("该仓库尚未登记此版本")
-    # 存在就是创建对应的工具实例
-    return CodeTools(GitRepository(context.repository_id), row[0], context.commit_sha)
+    return url
 
 
 def execute(name: str, repository_id: UUID, commit_sha: str, **arguments) -> ToolExecutionResult:
-    """工具名称由下面的五个注册函数指定，不接受客户端传来的任意方法名。"""
+    """工具名称由下面的注册函数指定，不接受客户端传来的任意方法名。"""
     failure = ToolExecutionResult.failure
     try:
         context = ToolContext(repository_id=repository_id, commit_sha=commit_sha)
-        tools = get_tools(context)
-        # 这里就是执行工具的地方，getattr()用于通过字符串名称动态获取对象的属性或方法
+        url = get_repository_url(context)
+        if name == "search_docs":
+            # 延迟导入，确保检索器与源码工具使用同一个只读连接池。
+            from src.rag.retriever import DocumentRetriever
+
+            # 检索器已封装状态和引用，直接保留 partial、empty 及错误码。
+            return DocumentRetriever(context).search(arguments["query"])
+
+        tools = CodeTools(GitRepository(repository_id), url, commit_sha)
         data = getattr(tools, name)(**arguments)
-        # 返回工具执行结果
         return ToolExecutionResult.from_data(name, data)
-    
+
     except RestrictedPath:
         return failure(name, "ACCESS_DENIED", "该路径禁止访问")
     except SourceNotFound as exc:
@@ -75,7 +99,7 @@ def execute(name: str, repository_id: UUID, commit_sha: str, **arguments) -> Too
         return failure(name, "TOO_LARGE", str(exc))
     except ValueError:
         return failure(name, "INVALID_ARGUMENT", "请核对版本、行号或检索参数")
-    except (RepositoryError, psycopg2.Error, OSError):
+    except (RepositoryError, SQLAlchemyError, OSError):
         return failure(name, "UNAVAILABLE", "仓库读取服务暂不可用", True)
 
 
@@ -104,6 +128,12 @@ async def read_file(repository_id: UUID, commit_sha: str, path: str, start_line:
     """读取相对路径的源码原文。行号从 1 开始，包含结束行；截断后用 next_line 续读。"""
     return await invoke("read_file", repository_id, commit_sha, path=path,
                         start_line=start_line, end_line=end_line)
+
+@mcp.tool()
+async def search_docs(repository_id: UUID, commit_sha: str, query: str) -> CallToolResult:
+    """检索当前版本的项目文档，适合查询使用方式、配置和架构说明。实际代码行为请用源码工具核实。"""
+    return await invoke("search_docs", repository_id, commit_sha, query=query)
+
 
 @mcp.tool()
 async def search_code(repository_id: UUID, commit_sha: str, query: str,
@@ -135,6 +165,7 @@ def create_app():
     expected = b"Bearer " + Path("/run/agentflow/token").read_bytes().strip()
     if len(expected) < 39:
         raise RuntimeError("MCP 服务凭证未初始化")
+    configure_reader()
 
     async def authenticated(scope, receive, send):
         """ 参数是：连接的请求信息、接受的请求数据、返回客户端的响应"""

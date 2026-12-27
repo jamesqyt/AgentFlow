@@ -1,6 +1,13 @@
 version: '3.8'
 
 services:
+  # 仅在 Compose 网络内提供向量服务，不阻塞 API 和仓库导入。
+  qdrant:
+    image: qdrant/qdrant:v1.15.5
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+
   # 1. Database Service
   db:
     image: postgres:15  # 使用已经存在的镜像
@@ -91,6 +98,16 @@ services:
     build: .
     command: python -m src.mcp_server.server
     expose: ["8001"]
+    # 只传入文档检索所需配置。只读数据库凭证由 mcp-init 写入专用卷。
+    environment:
+      QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
+      RAG_MIN_VECTOR_SCORE: ${RAG_MIN_VECTOR_SCORE:-0.40}
+      EMBED_MODEL_NAME: ${EMBED_MODEL_NAME:-text-embedding-v4}
+      EMBED_BASE_URL: ${EMBED_BASE_URL:-}
+      EMBED_API_KEY: ${EMBED_API_KEY:-}
+      RERANK_MODEL_NAME: ${RERANK_MODEL_NAME:-}
+      RERANK_BASE_URL: ${RERANK_BASE_URL:-}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
     volumes:
       - repository_data:/data/repositories:ro
       - mcp_credentials:/run/agentflow:ro
@@ -105,6 +122,7 @@ services:
       retries: 8
 
 volumes:
+  qdrant_data:
   mcp_credentials:
   repository_data:
   postgres_data:

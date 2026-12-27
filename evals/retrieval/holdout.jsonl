@@ -1,0 +1,40 @@
+{"id": "redis-01", "repository": "redis", "category": "zh", "question": "Redis 8 以上如何通过 Docker 启动实例？", "evidence_groups": [[["README.md", 31, 34]]]}
+{"id": "redis-02", "repository": "redis", "category": "en", "question": "How do I install the optional hiredis parser?", "evidence_groups": [[["README.md", 48, 52]]]}
+{"id": "redis-03", "repository": "redis", "category": "zh", "question": "新版 Python 客户端支持的最低 Redis 服务器版本是多少？", "evidence_groups": [[["README.md", 59, 61], ["README.md", 70, 70]]]}
+{"id": "redis-04", "repository": "redis", "category": "en", "question": "What is the last redis-py release family for Python 3.9?", "evidence_groups": [[["README.md", 82, 85]]]}
+{"id": "redis-05", "repository": "redis", "category": "zh", "question": "如何连接本机 6379 端口的数据库并写入、读出一个键？", "evidence_groups": [[["README.md", 93, 98]]]}
+{"id": "redis-06", "repository": "redis", "category": "zh", "question": "RESP3 自动回退到 RESP2 的触发条件是什么？", "evidence_groups": [[["README.md", 109, 113]]]}
+{"id": "redis-07", "repository": "redis", "category": "en", "question": "How can I opt out of legacy response shapes?", "evidence_groups": [[["README.md", 127, 129], ["README.md", 135, 135]]]}
+{"id": "redis-08", "repository": "redis", "category": "id", "question": "legacy_responses", "evidence_groups": [[["README.md", 125, 125], ["README.md", 127, 129], ["README.md", 135, 135]]]}
+{"id": "redis-09", "repository": "redis", "category": "zh", "question": "如何显式创建连接池并传给 Redis 客户端？", "evidence_groups": [[["README.md", 147, 148]]]}
+{"id": "redis-10", "repository": "redis", "category": "en", "question": "How does the cluster client discover the rest of the nodes?", "evidence_groups": [[["README.md", 155, 156]]]}
+{"id": "redis-11", "repository": "redis", "category": "zh", "question": "怎样通过 Sentinel 获取主节点客户端？", "evidence_groups": [[["README.md", 169, 172]]]}
+{"id": "redis-12", "repository": "redis", "category": "en", "question": "How can I disable the default transaction in a pipeline?", "evidence_groups": [[["README.md", 186, 189]]]}
+{"id": "redis-13", "repository": "redis", "category": "zh", "question": "怎样批量提交多条写入命令并获取执行结果？", "evidence_groups": [[["README.md", 208, 213]]]}
+{"id": "redis-14", "repository": "redis", "category": "en", "question": "How can I subscribe to two channels and read a PubSub message?", "evidence_groups": [[["README.md", 222, 225]]]}
+{"id": "redis-15", "repository": "redis", "category": "zh", "question": "如何对搜索请求显式指定查询方言 1？", "evidence_groups": [[["README.md", 255, 258]]]}
+{"id": "redis-16", "repository": "redis", "category": "multi", "question": "对比 HIMPORT 直接批量写入和在 pipeline 中写入的代码用法。", "evidence_groups": [[["README.md", 281, 284]], [["README.md", 303, 307]]]}
+{"id": "redis-17", "repository": "redis", "category": "multi", "question": "What license is used and where should I report a bug?", "evidence_groups": [[["README.md", 350, 350]], [["README.md", 343, 345]]]}
+{"id": "redis-18", "repository": "redis", "category": "neg", "question": "Redis 如何在客户端设置短信验证码过期后的自动重发？", "evidence_groups": []}
+{"id": "redis-19", "repository": "redis", "category": "neg", "question": "How can I train a recommendation model from clickstream data?", "evidence_groups": []}
+{"id": "redis-20", "repository": "redis", "category": "neg", "question": "redis.Redis.enable_sql_gateway", "evidence_groups": []}
+{"id": "uv-01", "repository": "uv", "category": "zh", "question": "uv 是使用哪种编程语言实现的？", "evidence_groups": [[["README.md", 7, 7]]]}
+{"id": "uv-02", "repository": "uv", "category": "en", "question": "How does uv reduce disk space used by duplicate dependencies?", "evidence_groups": [[["README.md", 36, 37]]]}
+{"id": "uv-03", "repository": "uv", "category": "zh", "question": "uv 支持哪些桌面操作系统？", "evidence_groups": [[["README.md", 39, 39]]]}
+{"id": "uv-04", "repository": "uv", "category": "en", "question": "Which standalone install command is shown for Linux?", "evidence_groups": [[["README.md", 49, 50]]]}
+{"id": "uv-05", "repository": "uv", "category": "zh", "question": "如何分别通过 pip 和 pipx 安装 uv？", "evidence_groups": [[["README.md", 61, 67]]]}
+{"id": "uv-06", "repository": "uv", "category": "en", "question": "How do I update uv after standalone installation?", "evidence_groups": [[["README.md", 70, 73]]]}
+{"id": "uv-07", "repository": "uv", "category": "zh", "question": "哪条命令可以查看命令行帮助？", "evidence_groups": [[["README.md", 83, 83]]]}
+{"id": "uv-08", "repository": "uv", "category": "zh", "question": "如何初始化 example 项目并为它添加 Ruff 依赖？", "evidence_groups": [[["README.md", 93, 99]]]}
+{"id": "uv-09", "repository": "uv", "category": "en", "question": "What command runs the Ruff check within a project?", "evidence_groups": [[["README.md", 107, 107]]]}
+{"id": "uv-10", "repository": "uv", "category": "zh", "question": "如何生成项目锁文件并同步环境？", "evidence_groups": [[["README.md", 110, 115]]]}
+{"id": "uv-11", "repository": "uv", "category": "en", "question": "How can I declare requests as an inline dependency of a single Python script?", "evidence_groups": [[["README.md", 127, 133]]]}
+{"id": "uv-12", "repository": "uv", "category": "zh", "question": "如何在隔离的虚拟环境中运行带有依赖元数据的脚本？", "evidence_groups": [[["README.md", 136, 141]]]}
+{"id": "uv-13", "repository": "uv", "category": "en", "question": "Which alias runs a command-line tool in an ephemeral environment?", "evidence_groups": [[["README.md", 151, 154]]]}
+{"id": "uv-14", "repository": "uv", "category": "zh", "question": "如何一次性安装多个 Python 版本？", "evidence_groups": [[["README.md", 189, 193]]]}
+{"id": "uv-15", "repository": "uv", "category": "id", "question": ".python-version", "evidence_groups": [[["README.md", 218, 219]]]}
+{"id": "uv-16", "repository": "uv", "category": "multi", "question": "如何编译跨平台的 requirements 文件并安装锁定的依赖？", "evidence_groups": [[["README.md", 239, 241]], [["README.md", 254, 257]]]}
+{"id": "uv-17", "repository": "uv", "category": "multi", "question": "How can I install Ruff as a tool and pin the directory to Python 3.11?", "evidence_groups": [[["README.md", 173, 173]], [["README.md", 218, 219]]]}
+{"id": "uv-18", "repository": "uv", "category": "neg", "question": "uv 如何在远程服务器定时执行数据库备份？", "evidence_groups": []}
+{"id": "uv-19", "repository": "uv", "category": "neg", "question": "How can I set a custom retention policy for Docker registry images?", "evidence_groups": []}
+{"id": "uv-20", "repository": "uv", "category": "neg", "question": "UV_ENABLE_REMOTE_NOTEBOOK", "evidence_groups": []}

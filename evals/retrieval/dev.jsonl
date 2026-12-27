@@ -1,0 +1,80 @@
+{"id": "agentflow-01", "repository": "agentflow", "category": "zh", "question": "任务暂停之后如何进行人工审批？", "evidence_groups": [[["README.md", 74, 76]]]}
+{"id": "agentflow-02", "repository": "agentflow", "category": "zh", "question": "怎样提交一个新任务？", "evidence_groups": [[["README.md", 48, 50], ["README.md", 55, 57], ["README.md", 62, 64]]]}
+{"id": "agentflow-03", "repository": "agentflow", "category": "zh", "question": "如何使用 Docker 启动项目？", "evidence_groups": [[["README.md", 40, 40]]]}
+{"id": "agentflow-04", "repository": "agentflow", "category": "zh", "question": "如何配置大模型的密钥？", "evidence_groups": [[["README.md", 32, 34]]]}
+{"id": "agentflow-05", "repository": "agentflow", "category": "zh", "question": "审批通过以后如何恢复工作流？", "evidence_groups": [[["ARCHITECTURE.md", 78, 80]]]}
+{"id": "agentflow-06", "repository": "agentflow", "category": "id", "question": "AWAITING_APPROVAL", "evidence_groups": [[["ARCHITECTURE.md", 78, 80]]]}
+{"id": "agentflow-07", "repository": "agentflow", "category": "id", "question": "/api/v1/tasks/{task_id}/approve", "evidence_groups": [[["README.md", 74, 76]]]}
+{"id": "agentflow-08", "repository": "agentflow", "category": "en", "question": "How to approve a task?", "evidence_groups": [[["README.md", 74, 76]]]}
+{"id": "agentflow-09", "repository": "agentflow", "category": "neg", "question": "如何配置支付宝支付回调？", "evidence_groups": []}
+{"id": "agentflow-10", "repository": "agentflow", "category": "neg", "question": "怎样训练图像分类模型？", "evidence_groups": []}
+{"id": "agentflow-11", "repository": "agentflow", "category": "neg", "question": "如何处理人脸识别？", "evidence_groups": []}
+{"id": "agentflow-12", "repository": "agentflow", "category": "neg", "question": "怎么实现短信验证码登录？", "evidence_groups": []}
+{"id": "agentflow-13", "repository": "agentflow", "category": "neg", "question": "Docker 支付宝支付回调", "evidence_groups": []}
+{"id": "agentflow-14", "repository": "agentflow", "category": "neg", "question": "Redis Alipay payment callback", "evidence_groups": []}
+{"id": "agentflow-15", "repository": "agentflow", "category": "neg", "question": "/api/v1/tasks/{task_id}/refund", "evidence_groups": []}
+{"id": "agentflow-16", "repository": "agentflow", "category": "neg", "question": "nonexistent_workflow", "evidence_groups": []}
+{"id": "agentflow-17", "repository": "agentflow", "category": "neg", "question": "Redis 如何实现分布式支付锁？", "evidence_groups": []}
+{"id": "agentflow-18", "repository": "agentflow", "category": "neg", "question": "Celery 如何处理 RabbitMQ 死信队列？", "evidence_groups": []}
+{"id": "agentflow-19", "repository": "agentflow", "category": "neg", "question": "Docker 如何部署 Kubernetes 集群？", "evidence_groups": []}
+{"id": "agentflow-20", "repository": "agentflow", "category": "neg", "question": "LangGraph 如何实现支付宝退款审批？", "evidence_groups": []}
+{"id": "rich-01", "repository": "rich", "category": "zh", "question": "Rich 支持哪些操作系统？在 Jupyter 中还需要额外配置吗？", "evidence_groups": [[["README.md", 42, 44]]]}
+{"id": "rich-02", "repository": "rich", "category": "en", "question": "How can I install Rich with pip?", "evidence_groups": [[["README.md", 51, 51]]]}
+{"id": "rich-03", "repository": "rich", "category": "zh", "question": "如何在终端中测试 Rich 的输出效果？", "evidence_groups": [[["README.md", 54, 57]]]}
+{"id": "rich-04", "repository": "rich", "category": "en", "question": "How do I use Rich as a replacement for print and include an emoji?", "evidence_groups": [[["README.md", 65, 67]]]}
+{"id": "rich-05", "repository": "rich", "category": "zh", "question": "如何让 Python 交互式解释器自动美化数据结构？", "evidence_groups": [[["README.md", 74, 78]]]}
+{"id": "rich-06", "repository": "rich", "category": "en", "question": "How do I instantiate a Console object?", "evidence_groups": [[["README.md", 88, 90]]]}
+{"id": "rich-07", "repository": "rich", "category": "zh", "question": "使用 console.print 如何将整行文字设置成粗体红色？", "evidence_groups": [[["README.md", 104, 104]]]}
+{"id": "rich-08", "repository": "rich", "category": "en", "question": "How do I underline just a word and italicize another?", "evidence_groups": [[["README.md", 111, 114]]]}
+{"id": "rich-09", "repository": "rich", "category": "zh", "question": "如何使用 inspect 查看一个列表对象有哪些方法？", "evidence_groups": [[["README.md", 127, 128]]]}
+{"id": "rich-10", "repository": "rich", "category": "id", "question": "log_locals", "evidence_groups": [[["README.md", 163, 163], ["README.md", 173, 173]]]}
+{"id": "rich-11", "repository": "rich", "category": "zh", "question": "在终端输出中如何用名称插入表情符号？", "evidence_groups": [[["README.md", 190, 193]]]}
+{"id": "rich-12", "repository": "rich", "category": "en", "question": "How does the Table example right-align the production budget column?", "evidence_groups": [[["README.md", 218, 222]]]}
+{"id": "rich-13", "repository": "rich", "category": "zh", "question": "如何为一个可迭代序列添加进度条？", "evidence_groups": [[["README.md", 259, 265]]]}
+{"id": "rich-14", "repository": "rich", "category": "zh", "question": "无法估计工作总量时，如何使用状态动画显示任务正在执行？", "evidence_groups": [[["README.md", 283, 292]]]}
+{"id": "rich-15", "repository": "rich", "category": "en", "question": "Which command demonstrates the available spinner animations?", "evidence_groups": [[["README.md", 306, 306]]]}
+{"id": "rich-16", "repository": "rich", "category": "multi", "question": "哪个命令能预览树形输出？如何把目录内容排成多列？", "evidence_groups": [[["README.md", 323, 323]], [["README.md", 346, 347]]]}
+{"id": "rich-17", "repository": "rich", "category": "multi", "question": "如何在控制台显示 Markdown 文件并为 Python 源码添加带行号的语法高亮？", "evidence_groups": [[["README.md", 365, 370]], [["README.md", 403, 405]]]}
+{"id": "rich-18", "repository": "rich", "category": "neg", "question": "Rich 如何导出带动画的 PowerPoint 文件？", "evidence_groups": []}
+{"id": "rich-19", "repository": "rich", "category": "neg", "question": "How do I synchronize terminal logs to a Kafka cluster?", "evidence_groups": []}
+{"id": "rich-20", "repository": "rich", "category": "neg", "question": "rich.console.enable_remote_desktop", "evidence_groups": []}
+{"id": "dotenv-01", "repository": "dotenv", "category": "en", "question": "Which pip command installs python-dotenv?", "evidence_groups": [[["README.md", 25, 25]]]}
+{"id": "dotenv-02", "repository": "dotenv", "category": "zh", "question": "如何从 Python 代码将 .env 文件中的变量加载到环境中？", "evidence_groups": [[["README.md", 37, 39]]]}
+{"id": "dotenv-03", "repository": "dotenv", "category": "en", "question": "Where does load_dotenv look for a file by default?", "evidence_groups": [[["README.md", 47, 47]]]}
+{"id": "dotenv-04", "repository": "dotenv", "category": "zh", "question": "默认会替换进程中已存在的环境变量吗？怎么改变这一行为？", "evidence_groups": [[["README.md", 49, 49]]]}
+{"id": "dotenv-05", "repository": "dotenv", "category": "zh", "question": "为什么在配置值中直接写 $DOMAIN 没有展开？", "evidence_groups": [[["README.md", 70, 71]]]}
+{"id": "dotenv-06", "repository": "dotenv", "category": "en", "question": "Why should I add the environment file to .gitignore?", "evidence_groups": [[["README.md", 73, 74]]]}
+{"id": "dotenv-07", "repository": "dotenv", "category": "zh", "question": "如何只解析配置为字典，避免修改当前进程的环境变量？", "evidence_groups": [[["README.md", 82, 84]]]}
+{"id": "dotenv-08", "repository": "dotenv", "category": "en", "question": "How can I merge shared settings, secrets and environment overrides in priority order?", "evidence_groups": [[["README.md", 98, 102]]]}
+{"id": "dotenv-09", "repository": "dotenv", "category": "zh", "question": "如何用 StringIO 通过内存流加载配置？", "evidence_groups": [[["README.md", 112, 117]]]}
+{"id": "dotenv-10", "repository": "dotenv", "category": "en", "question": "How do I enable dotenv in IPython?", "evidence_groups": [[["README.md", 126, 127]]]}
+{"id": "dotenv-11", "repository": "dotenv", "category": "zh", "question": "IPython 中覆盖原有变量和增加输出详细程度分别用什么参数？", "evidence_groups": [[["README.md", 139, 140]]]}
+{"id": "dotenv-12", "repository": "dotenv", "category": "id", "question": "PYTHON_DOTENV_DISABLED", "evidence_groups": [[["README.md", 144, 145]]]}
+{"id": "dotenv-13", "repository": "dotenv", "category": "en", "question": "Which CLI commands list settings as JSON and run a Python script?", "evidence_groups": [[["README.md", 160, 165]]]}
+{"id": "dotenv-14", "repository": "dotenv", "category": "zh", "question": "变量名前面添加 export 会影响配置的解释吗？", "evidence_groups": [[["README.md", 176, 179]]]}
+{"id": "dotenv-15", "repository": "dotenv", "category": "zh", "question": "多行字符串在配置文件中有哪些等价写法？", "evidence_groups": [[["README.md", 188, 197]]]}
+{"id": "dotenv-16", "repository": "dotenv", "category": "multi", "question": "只写 FOO 和写 FOO= 时解析结果有何区别？", "evidence_groups": [[["README.md", 208, 210]], [["README.md", 212, 213]]]}
+{"id": "dotenv-17", "repository": "dotenv", "category": "multi", "question": "Compare the variable expansion precedence with override enabled and disabled.", "evidence_groups": [[["README.md", 219, 225]], [["README.md", 227, 233]]]}
+{"id": "dotenv-18", "repository": "dotenv", "category": "neg", "question": "如何使用 AWS KMS 自动解密整个配置文件？", "evidence_groups": []}
+{"id": "dotenv-19", "repository": "dotenv", "category": "neg", "question": "How do I enable the Kubernetes secret rotation webhook?", "evidence_groups": []}
+{"id": "dotenv-20", "repository": "dotenv", "category": "neg", "question": "DOTENV_WATCH_INTERVAL", "evidence_groups": []}
+{"id": "qdrant-01", "repository": "qdrant", "category": "en", "question": "How do I install the Python client with pip?", "evidence_groups": [[["README.md", 38, 38]]]}
+{"id": "qdrant-02", "repository": "qdrant", "category": "zh", "question": "Qdrant 客户端支持哪些网络协议？", "evidence_groups": [[["README.md", 43, 45], ["README.md", 319, 319]]]}
+{"id": "qdrant-03", "repository": "qdrant", "category": "zh", "question": "如何在没有服务端的情况下用内存模式和磁盘模式运行客户端？", "evidence_groups": [[["README.md", 61, 65]]]}
+{"id": "qdrant-04", "repository": "qdrant", "category": "en", "question": "Which development and CI use cases are mentioned for local mode?", "evidence_groups": [[["README.md", 68, 72]]]}
+{"id": "qdrant-05", "repository": "qdrant", "category": "zh", "question": "如何通过主机端口或 URL 连接本机的向量数据库？", "evidence_groups": [[["README.md", 81, 83]]]}
+{"id": "qdrant-06", "repository": "qdrant", "category": "en", "question": "What Docker command runs the server locally?", "evidence_groups": [[["README.md", 89, 89]]]}
+{"id": "qdrant-07", "repository": "qdrant", "category": "zh", "question": "连接云端集群时怎样传递 API Key 和 URL？", "evidence_groups": [[["README.md", 104, 107]]]}
+{"id": "qdrant-08", "repository": "qdrant", "category": "en", "question": "How do I install the client with FastEmbed support?", "evidence_groups": [[["README.md", 118, 118]]]}
+{"id": "qdrant-09", "repository": "qdrant", "category": "zh", "question": "向量集合的维度如何根据本地嵌入模型自动确定？", "evidence_groups": [[["README.md", 131, 142]]]}
+{"id": "qdrant-10", "repository": "qdrant", "category": "id", "question": "upload_collection", "evidence_groups": [[["README.md", 145, 150], ["README.md", 213, 213]]]}
+{"id": "qdrant-11", "repository": "qdrant", "category": "zh", "question": "如何启用 FastEmbed 的 GPU 加速？安装时有哪些互斥限制？", "evidence_groups": [[["README.md", 162, 170]]]}
+{"id": "qdrant-12", "repository": "qdrant", "category": "en", "question": "What option enables remote inference on Qdrant Cloud?", "evidence_groups": [[["README.md", 182, 186]]]}
+{"id": "qdrant-13", "repository": "qdrant", "category": "zh", "question": "如何创建使用余弦距离且维度为 100 的集合？", "evidence_groups": [[["README.md", 198, 201]]]}
+{"id": "qdrant-14", "repository": "qdrant", "category": "en", "question": "Why is uploading one point at a time discouraged?", "evidence_groups": [[["README.md", 212, 214]]]}
+{"id": "qdrant-15", "repository": "qdrant", "category": "zh", "question": "如何限制向量检索结果中的 rand_number 必须大于等于 3？", "evidence_groups": [[["README.md", 247, 255]]]}
+{"id": "qdrant-16", "repository": "qdrant", "category": "multi", "question": "如何启用 gRPC 优先上传，以及从哪个版本开始支持异步客户端？", "evidence_groups": [[["README.md", 270, 270]], [["README.md", 276, 278]]]}
+{"id": "qdrant-17", "repository": "qdrant", "category": "multi", "question": "How do I install local inference dependencies and enable cloud inference on a separate client?", "evidence_groups": [[["README.md", 118, 118]], [["README.md", 182, 186]]]}
+{"id": "qdrant-18", "repository": "qdrant", "category": "neg", "question": "Qdrant 如何设置 MySQL 主从复制？", "evidence_groups": []}
+{"id": "qdrant-19", "repository": "qdrant", "category": "neg", "question": "How do I convert the vector collection to an Excel pivot table?", "evidence_groups": []}
+{"id": "qdrant-20", "repository": "qdrant", "category": "neg", "question": "QdrantClient.restore_deleted_tenant", "evidence_groups": []}

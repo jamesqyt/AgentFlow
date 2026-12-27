@@ -24,6 +24,9 @@ COPY . /app
 # Install the project
 RUN uv sync --frozen --no-dev
 
+# 构建时缓存分词词表，避免 Worker 首次处理文档时联网下载。
+RUN TIKTOKEN_CACHE_DIR=/app/token-cache .venv/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
+
 
 # --- Stage 2: Runtime ---
 FROM python:3.13-slim
@@ -39,6 +42,8 @@ WORKDIR /app
 
 # Copy the virtual environment from the build stage
 COPY --from=build /app/.venv /app/.venv
+COPY --from=build /app/token-cache /app/token-cache
+ENV TIKTOKEN_CACHE_DIR=/app/token-cache
 
 # Copy application code
 COPY --from=build /app/src ./src

@@ -1,0 +1,45 @@
+{
+  "agentflow": {
+    "repo": "AkhileshMalthi/multi-agent-system-using-langgraph",
+    "sha": "f86a629969dd67c3c9b3358c44df7183ac63a317",
+    "files": {
+      "README.md": "07770ea0922f773fcd94ce43ddcf0062cce821a476b61c525bbf55f9f56834e7",
+      "ARCHITECTURE.md": "487f7d3d1a01ebae6eb08c72191a523d6b3760e237cd9051cadc767dc37368fa"
+    }
+  },
+  "rich": {
+    "repo": "Textualize/rich",
+    "sha": "7d1483398facc2a90e7dd247cf5a355980fb2d97",
+    "files": {
+      "README.md": "2f68e0e5b36f088e4059f08717454bfca47691b0188a278c7966eef6205c0d63"
+    }
+  },
+  "dotenv": {
+    "repo": "theskumar/python-dotenv",
+    "sha": "4fbc6ff07215367ece731006855e732d1405992c",
+    "files": {
+      "README.md": "7d06cf7aa8278a4416873e141b5510d99bcc46bd14b440221ef46eba74009441"
+    }
+  },
+  "qdrant": {
+    "repo": "qdrant/qdrant-client",
+    "sha": "cc4ce98e26a8f2a623f95bafa0abafd3dd55bda8",
+    "files": {
+      "README.md": "668410ed85174072122d80788c50ef7f19ea1ac88ebf394c4d9e0b6f8504561e"
+    }
+  },
+  "redis": {
+    "repo": "redis/redis-py",
+    "sha": "c1cf11f90790154ce94d09da017d3a52b89c7615",
+    "files": {
+      "README.md": "5432235d69ec117dd0c7488247e3462a98188a3b0830a442fb70ce79ad35ffab"
+    }
+  },
+  "uv": {
+    "repo": "astral-sh/uv",
+    "sha": "1bd308f6848f211c09685ee8dbc4475e12c3d0e9",
+    "files": {
+      "README.md": "57a84a5a635f30e3a26541ebc16ca690944a7750f05713b1af92d3170b58f704"
+    }
+  }
+}
