@@ -2,22 +2,22 @@
 
 import enum
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import JSON, DateTime, ForeignKey, ForeignKeyConstraint, Index, Text, func, text
-from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP, UUID
+from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+# PostgreSQL 使用 JSONB，本地 SQLite 测试使用 JSON。
+JSON_DATA = JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
 
-class TaskStatus(str, enum.Enum):
-    """Possible states for a task in the workflow."""
+
+class TaskStatus(enum.StrEnum):
+    """新调查的执行状态。历史任务仍按原来的字符串读取。"""
+
     PENDING = "PENDING"
     RUNNING = "RUNNING"
-    RESEARCHING = "RESEARCHING"
-    WRITING = "WRITING"
-    AWAITING_APPROVAL = "AWAITING_APPROVAL"
-    RESUMED = "RESUMED"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
 
@@ -34,8 +34,8 @@ class Repository(Base):
     url: Mapped[str] = mapped_column(Text, unique=True)
     revision: Mapped[str | None]
     commit_sha: Mapped[str | None]
-    branches: Mapped[list[str]] = mapped_column(JSONB, default=list)
-    tags: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    branches: Mapped[list[str]] = mapped_column(JSON_DATA, default=list)
+    tags: Mapped[list[str]] = mapped_column(JSON_DATA, default=list)
     status: Mapped[str]
     error: Mapped[str | None]
     job_id: Mapped[uuid.UUID]
@@ -51,7 +51,9 @@ class RepositorySnapshot(Base):
     repository_id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     commit_sha: Mapped[str] = mapped_column(primary_key=True)
     files: Mapped[int]
-    created_at: Mapped[datetime] = mapped_column(TIMESTAMP(timezone=True), server_default=text("NOW()"))
+    created_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now()
+    )
 
 
 class DocumentIndex(Base):
@@ -113,23 +115,13 @@ class DocumentChunkRecord(Base):
     embedding_hash: Mapped[str] = mapped_column(index=True)
     token_count: Mapped[int]
 
+
 class Task(Base):
-    """
-    Task model representing an agent workflow session.
-    
-    Matches the required schema from project requirements:
-    - id: UUID PRIMARY KEY
-    - prompt: TEXT NOT NULL
-    - status: VARCHAR(50) NOT NULL
-    - result: TEXT NULL
-    - agent_logs: JSONB NULL
-    - created_at: TIMESTAMP WITH TIME ZONE NOT NULL
-    - updated_at: TIMESTAMP WITH TIME ZONE NOT NULL
-    """
+    """一次仓库调查。result 保存回答正文，investigation 保存快照、来源或失败原因。"""
+
     __tablename__ = "tasks"
 
     id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
         primary_key=True,
         default=uuid.uuid4,
         server_default=text("gen_random_uuid()"),
@@ -140,21 +132,20 @@ class Task(Base):
         default=TaskStatus.PENDING.value,
     )
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
-    agent_logs: Mapped[list[dict[str, Any]] | None] = mapped_column(
-        JSONB, nullable=True, default=list
-    )
+    investigation: Mapped[dict[str, Any] | None] = mapped_column(JSON_DATA)
+    agent_logs: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON_DATA, default=list)
     created_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True),
         nullable=False,
-        default=lambda: datetime.now(timezone.utc),
+        default=lambda: datetime.now(UTC),
         server_default=text("NOW()"),
     )
     updated_at: Mapped[datetime] = mapped_column(
         TIMESTAMP(timezone=True),
         nullable=False,
-        default=lambda: datetime.now(timezone.utc),
+        default=lambda: datetime.now(UTC),
         server_default=text("NOW()"),
-        onupdate=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(UTC),
     )
 
     def __repr__(self) -> str:

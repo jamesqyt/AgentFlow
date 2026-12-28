@@ -16,7 +16,7 @@ from .models import Base
 
 # Get database URL from environment, convert to async driver
 DATABASE_URL = os.environ.get(
-    "DATABASE_URL", 
+    "DATABASE_URL",
     "postgresql://user:password@db:5432/agent_db"
 )
 
@@ -57,29 +57,17 @@ sync_session_maker = sessionmaker(
 )
 
 
-async def get_db() -> AsyncGenerator[AsyncSession, None]:
-    """
-    Dependency that provides a database session.
-    
-    Usage with FastAPI:
-        @app.get("/items")
-        async def get_items(db: AsyncSession = Depends(get_db)):
-            ...
-    """
+async def get_db() -> AsyncGenerator[AsyncSession]:
+    """由写入方显式提交，退出时关闭会话并回滚尚未提交的事务。"""
     async with async_session_maker() as session:
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
+        yield session
 
 
 @contextmanager
 def get_sync_db():
     """
     Context manager for sync database sessions (for Celery workers).
-    
+
     Usage:
         with get_sync_db() as db:
             task = db.query(Task).filter_by(id=task_id).first()
@@ -96,20 +84,28 @@ def get_sync_db():
 
 
 def create_tables(conn) -> None:
-    """创建新表，并为已存在的 v2 片段表补列。旧记录由索引版本检查隔离。"""
+    """新库直接建表，已有表只补缺失的列，不改写旧任务或索引。"""
     Base.metadata.create_all(conn)
-    # create_all 不会修改已有表。保留旧数据，重建时仍可复用对应向量。
-    columns = {column["name"] for column in inspect(conn).get_columns("document_chunks")}
-    for name, kind in (("body", "TEXT"), ("layout", "JSON")):
-        if name not in columns:
-            guard = "IF NOT EXISTS " if conn.dialect.name == "postgresql" else ""
-            conn.exec_driver_sql(f"ALTER TABLE document_chunks ADD COLUMN {guard}{name} {kind}")
+    inspector = inspect(conn)
+    postgres = conn.dialect.name == "postgresql"
+    guard = "IF NOT EXISTS " if postgres else ""
+    additions = {
+        "document_chunks": {"body": "TEXT", "layout": "JSON"},
+        "tasks": {"investigation": "JSONB" if postgres else "JSON"},
+    }
+    for table, columns in additions.items():
+        if not inspector.has_table(table):
+            continue
+        existing = {column["name"] for column in inspector.get_columns(table)}
+        for name, kind in columns.items():
+            if name not in existing:
+                conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {guard}{name} {kind}")
 
 
 async def init_db() -> None:
     """
     Initialize database tables.
-    
+
     Creates all tables defined in the models if they don't exist.
     Call this on application startup.
     """

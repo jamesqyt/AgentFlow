@@ -22,8 +22,33 @@
 | initial=A resume=A worker_before=P1 worker_after=P2 error=checkpoint_missing | 优先验证进程切换后能否访问原检查点，同时保留其他解释 |
 | initial=A resume=B worker_before=P1 worker_after=P2 error=checkpoint_missing | 优先核对标识传递，不能据此断定 A 的检查点已丢失 |
 
+## Step 06 · A 组单 Agent 基线
+
+[查看实测报告与逐题核验](results/step06-a.md) · [正式基线 JSONL](results/step06-a-final.jsonl)
+
+在项目根目录用 PowerShell 执行。先按[启动说明](../../README.md)导入上述固定提交，确认仓库和文档索引已就绪，替换示例仓库 ID。运行时会向已配置的外部模型发送问题和检索片段，可能产生费用。
+
+```powershell
+$repoId = "b22a567c-50fe-43f4-a34d-4465e38ae969"
+New-Item -ItemType Directory -Force -Path ./evals/repository/results | Out-Null
+docker compose run --rm --no-deps -T -v "${PWD}/evals:/app/evals:ro" -v "${PWD}/evals/repository/results:/results" worker python -m evals.repository.run $repoId --output /results/step06-a-local.jsonl
+```
+
+脚本只读取 `dev.jsonl` 的 12 道开发题，逐题将 `question` 和固定快照交给与任务 API 共用的 `run_workflow`。它直接调用工作流，不入队，不创建任务记录。默认并发 2 题，可用 `--workers 1` 到 `--workers 3` 调整。
+
+- **续跑**　结果按完成顺序逐行写入主机的 `evals/repository/results/step06-a-local.jsonl`。中断后用原命令续跑，只处理尚未写入的题。进行中的请求可能已经计费。配置变更、题号重复或记录截断时停止追加。更换模型服务、索引或实验条件时请换新文件。
+- **核对条件**　`config` 记录组别、真实运行标记 `live`、固定快照、模型、工具白名单、每题预算和并发数。`revision` 是开发题、评测入口、`src` 下 Python 源码和去除账号及查询参数的服务地址的摘要。预设模型响应或模拟工具故障的测试单独记录，不计入 A 组。
+- **人工判分**　用 `id` 对照开发题，核验 `answer` 和 `sources`，再看 `open_questions`、`required_inputs` 及 `stop_reason`。按上方三项规则判定，`COMPLETED` 仅表示调查已结束。失败题标记为 `FAILED`，仅记录异常类型，续跑时也跳过。存在失败题时程序退出码为 1。
+- **成本**　`usage` 的 `tool_requests` 是工具请求数，`tool_executions` 是实际执行数，`tool_attempts` 包含重试。另记模型调用数、可获得的 Token 和单题耗时。缺失用量以 `null` 保留。工具摘要见 `steps`，不保存原始参数、原文或错误正文。
+
 ## 外部搜索边界
 
-新增的 web_search 只用于公开资料查询。基线提交不包含这个工具。当前应用通过 `get_tool_by_name("web_search").invoke({"query": "Python pathlib", "max_results": 2})` 可以单独调用。返回 JSON 文本，包含 provider、results、source_type 和 fallback_notes。backend 可选 hybrid、tavily、serpapi，默认按顺序尝试两个已配置的服务。无可用结果时抛出 SearchError。
+仓库调查只使用六个只读 MCP 工具。基线提交不包含 `web_search`，当前版本可在调查流程之外单独查询公开资料。
 
-配置项为 TAVILY_API_KEY 和 SERPAPI_API_KEY，使用 Compose 注入。若把全局 RESEARCH_TOOL 改成 web_search，旧研究节点会把原始问题及上下文拼入查询，因而仅适用于公开输入。仓库诊断应保留独立的只读工具白名单。
+```python
+from src.agents.web_search import web_search
+
+web_search.invoke({"query": "Python pathlib", "max_results": 2})
+```
+
+按需在本地 `.env` 中配置 `TAVILY_API_KEY` 或 `SERPAPI_API_KEY`，由 Compose 注入。默认先尝试 Tavily，必要时改用 SerpAPI。返回 JSON 文本，包含 provider、results、source_type 和 fallback_notes。无可用结果时抛出 SearchError。

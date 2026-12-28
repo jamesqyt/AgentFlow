@@ -1,17 +1,20 @@
 """离线测试工具管理器；指定环境变量后增加真实 Docker 协议测试。"""
 
 import asyncio
+import json
 import os
 import unittest
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import ChatOpenAI
 
-from src.mcp_server.server import mcp, search_docs
+from src.mcp_server.server import execute, mcp, search_docs
 from src.repository.git_provider import SourceNotFound
-from src.tools.manager import ALLOWED, ToolManager
+from src.tools.manager import ALLOWED, ToolManager, tool_message
 from src.tools.mcp_client import DEFAULT_URL, repository_client
 from src.tools.schemas import ToolContext, ToolExecutionResult
 
@@ -92,6 +95,7 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.error_code, "INVALID_ARGUMENT")
         result = await self.manager.execute("web_search", {"query": "demo"})
         self.assertEqual(result.error_code, "ACCESS_DENIED")
+        self.assertEqual(result.attempts, 0)
         self.session.call_tool.assert_not_called()
 
     async def test_retry(self):
@@ -122,6 +126,117 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
     def test_partial(self):
         result = ToolExecutionResult.from_data("search_code", {"matches": [], "skipped": ["x.py"]})
         self.assertEqual(result.status, "partial")
+        msg = tool_message({"id": "1", "args": {}}, result)
+        self.assertEqual(json.loads(msg.content)["skipped"], 1)
+        self.assertFalse(msg.artifact["has_data"])
+        self.assertEqual(msg.artifact["kind"], "feedback")
+
+    async def test_schema_type_errors_are_actionable(self):
+        for key, value in [("start_line", "first"), ("end_line", False), ("path", 12)]:
+            with self.subTest(key=key):
+                result = await self.manager.execute("read_file", {"path": "a.py", key: value})
+                self.assertEqual(result.error_code, "INVALID_ARGUMENT")
+                self.assertIn(key, result.error_message)
+                self.assertEqual(result.attempts, 0)
+        self.session.call_tool.assert_not_called()
+
+    def test_argument_feedback(self):
+        with patch("src.mcp_server.server.get_repository_url", return_value="https://github.com/a/b"):
+            for name, args, hint in [
+                ("find_definition", {"symbol": "run()"}, "括号"),
+                ("find_references", {"symbol": "a.run"}, "symbol"),
+                ("read_file", {"path": "a.py", "start_line": 0}, "start_line"),
+                ("read_file", {"path": "a.py", "start_line": 2, "end_line": 1}, "end_line"),
+            ]:
+                result = execute(name, **self.context.model_dump(), **args)
+                self.assertEqual(result.error_code, "INVALID_ARGUMENT")
+                self.assertIn(hint, result.error_message)
+
+    def test_document_observation(self):
+        # 两次检索都出现 D1，程序按调用 ID 区分，模型不接收整段原文和评分。
+        for key in ("a", "b"):
+            location = {"path": key + ".md", "start_line": 3, "end_line": 5, "url": "原文链接"}
+            result = ToolExecutionResult.from_data("search_docs", {
+                "context": "[D1] 审批接口",
+                "matches": [{"label": "D1", "content": "冗余正文", "selected_ranges": [location]}],
+            })
+            msg = tool_message({"id": key, "args": {"query": "审批"}}, result)
+            self.assertEqual(msg.tool_call_id, key)
+            self.assertIn(key + ".md:3-5", msg.content)
+            self.assertNotIn("冗余正文", msg.content)
+            self.assertNotIn("原文链接", msg.content)
+            self.assertEqual(msg.artifact["sources"], [{"label": "D1", **location}])
+
+    async def test_agent_correction(self):
+        from src.agents.workflow import run_workflow
+
+        # 只替换模型响应和网络。真实 Agent 必须把错误传回下一轮，并沿用快照。
+        def reply(message):
+            return ChatResult(generations=[ChatGeneration(message=message)])
+
+        calls = [
+            {"id": "bad", "name": "read_file", "args": {}},
+            {"id": "fixed", "name": "read_file", "args": {"path": "a.py"}},
+        ]
+        model = ChatOpenAI(model="demo", api_key="unused")
+        scope = self.context.model_dump(mode="json")
+        self.session.call_tool.return_value.isError = False
+        self.session.call_tool.return_value.structuredContent = ToolExecutionResult.from_data(
+            "read_file", {**scope, "path": "a.py", "content": "x = 1", "url": "原文链接",
+                          "start_line": 1, "end_line": 1, "next_line": 2, "total_lines": 2},
+        ).model_dump()
+        replies = [reply(AIMessage(content="", tool_calls=[call])) for call in calls]
+        replies.append(reply(AIMessage(content="x 的值为 1")))
+        with (
+            patch("src.agents.workflow.get_llm", return_value=model),
+            patch("src.agents.workflow.repository_client") as client,
+            patch.object(ChatOpenAI, "_agenerate", side_effect=replies) as generate,
+        ):
+            client.return_value.__aenter__.return_value = self.session
+            result = await run_workflow("检查 x", self.context)
+        error = generate.call_args_list[1].args[0][-1]
+        self.assertEqual((error.tool_call_id, error.status), ("bad", "error"))
+        self.assertIn("path", error.content)
+        self.assertFalse(error.artifact["sources"])
+        self.session.call_tool.assert_awaited_once_with("read_file", arguments={"path": "a.py", **scope})
+        self.assertEqual(result["answer"], "x 的值为 1")
+        usage = result["usage"]
+        self.assertEqual((usage["model_calls"], usage["tool_requests"]), (3, 2))
+        self.assertEqual((usage["tool_executions"], usage["tool_attempts"]), (1, 1))
+        for field in ("input_tokens", "output_tokens", "total_tokens"):
+            self.assertIsNone(usage[field])
+        actual = json.loads(generate.call_args_list[2].args[0][-1].content)
+        self.assertEqual((actual["end_line"], actual["next_line"]), (1, 2))
+        self.assertEqual(actual["content"], "1|x = 1")
+        self.assertNotIn("commit_sha", actual)
+
+    async def test_agent_stops_without_evidence(self):
+        from src.agents.workflow import run_workflow
+
+        # 每轮换文件，避免重复拦截先于预算生效。收尾时模型即使继续请求也不能执行。
+        model = ChatOpenAI(model="demo", api_key="unused")
+        for code, limit in [("ACCESS_DENIED", 1), ("SCOPE_MISMATCH", 1), ("INVALID_ARGUMENT", 6)]:
+            error = ToolExecutionResult.failure("read_file", code, "测试错误")
+            replies = []
+            for n in range(limit + 1):
+                call = {"id": str(n), "name": "read_file", "args": {"path": f"file{n}.py"}}
+                message = AIMessage(content="", tool_calls=[call])
+                replies.append(ChatResult(generations=[ChatGeneration(message=message)]))
+            with (
+                self.subTest(code=code),
+                patch("src.agents.workflow.get_llm", return_value=model),
+                patch("src.agents.workflow.repository_client") as client,
+                patch.object(ChatOpenAI, "_agenerate", side_effect=replies) as generate,
+                patch.object(ToolManager, "execute", return_value=error) as dispatch,
+            ):
+                client.return_value.__aenter__.return_value = self.session
+                result = await run_workflow("检查配置", self.context)
+                self.assertEqual(generate.await_count, limit + 1)
+                self.assertEqual(dispatch.await_count, limit)
+                self.assertNotIn("tools", generate.call_args.kwargs)
+                self.assertIn("无法确认", result["answer"])
+                expected = "BUDGET_EXHAUSTED" if code == "INVALID_ARGUMENT" else code
+                self.assertEqual(result["stop_reason"], expected)
 
 
 @unittest.skipUnless(os.getenv("MCP_TEST_REPO"), "需要已导入的 AgentFlow 原版快照")

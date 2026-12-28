@@ -1,95 +1,55 @@
-"""Pytest fixtures for the multi-agent system test suite."""
+"""任务接口和数据库测试使用本地临时 SQLite，互不共享数据。"""
 
-import asyncio
-import os
-import uuid
-from typing import AsyncGenerator, Generator
+from uuid import uuid4
 
 import pytest
-import pytest_asyncio
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
-from sqlalchemy.pool import StaticPool
-from fastapi.testclient import TestClient
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy import create_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.orm import sessionmaker
 
-from src.database.models import Base
-from src.api.main import app
-
-
-# Use in-memory SQLite for tests
-TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+from src.database import connection
+from src.database.models import RepositorySnapshot
+from src.tools.schemas import ToolContext
 
 
-@pytest.fixture(scope="session")
-def event_loop() -> Generator[asyncio.AbstractEventLoop, None, None]:
-    """Create an event loop for the test session."""
-    loop = asyncio.new_event_loop()
-    yield loop
-    loop.close()
-
-
-@pytest_asyncio.fixture(scope="function")
-async def test_engine():
-    """Create a test database engine with in-memory SQLite."""
-    engine = create_async_engine(
-        TEST_DATABASE_URL,
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
+@pytest.fixture
+async def test_engine(tmp_path, monkeypatch):
+    # API 与 Worker 连接同一文件，能检测出提交前投递导致的任务不可见问题。
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'tasks.db'}")
+    worker = create_engine(engine.url.set(drivername="sqlite"))
+    monkeypatch.setattr(
+        connection, "async_session_maker", async_sessionmaker(engine, expire_on_commit=False)
     )
-    
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    
-    yield engine
-    
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.drop_all)
-    
-    await engine.dispose()
-
-
-@pytest_asyncio.fixture(scope="function")
-async def db_session(test_engine) -> AsyncGenerator[AsyncSession, None]:
-    """Create a database session for testing."""
-    session_maker = async_sessionmaker(
-        test_engine,
-        class_=AsyncSession,
-        expire_on_commit=False,
+    monkeypatch.setattr(
+        connection, "sync_session_maker", sessionmaker(worker, expire_on_commit=False)
     )
-    
-    async with session_maker() as session:
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(connection.create_tables)
+        yield engine
+    finally:
+        await engine.dispose()
+        worker.dispose()
+
+
+@pytest.fixture
+async def db_session(test_engine):
+    async with connection.async_session_maker() as session:
         yield session
-        await session.rollback()
 
 
 @pytest.fixture
-def test_client() -> Generator[TestClient, None, None]:
-    """Create a synchronous test client for FastAPI."""
-    with TestClient(app) as client:
+async def snapshot(db_session):
+    context = ToolContext(repository_id=uuid4(), commit_sha="a" * 40)
+    db_session.add(RepositorySnapshot(**context.model_dump(), files=1))
+    await db_session.commit()
+    return context
+
+
+@pytest.fixture
+async def async_client(test_engine):
+    from src.api.main import app
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         yield client
-
-
-@pytest_asyncio.fixture
-async def async_client() -> AsyncGenerator[AsyncClient, None]:
-    """Create an async test client for FastAPI."""
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        yield client
-
-
-@pytest.fixture
-def sample_prompt() -> str:
-    """Sample prompt for testing."""
-    return "Research the key features of LangGraph and CrewAI. Write a short comparison summary for a technical audience."
-
-
-@pytest.fixture
-def sample_task_id() -> str:
-    """Generate a sample UUID for testing."""
-    return str(uuid.uuid4())
-
-
-@pytest.fixture
-def flaky_test_prompt() -> str:
-    """Prompt that triggers flaky tool behavior."""
-    return "__FLAKY_TEST__"

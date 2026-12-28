@@ -98,7 +98,18 @@ def execute(name: str, repository_id: UUID, commit_sha: str, **arguments) -> Too
     except SourceTooLarge as exc:
         return failure(name, "TOO_LARGE", str(exc))
     except ValueError:
-        return failure(name, "INVALID_ARGUMENT", "请核对版本、行号或检索参数")
+        # 只返回可用于纠错的参数规则，避免把底层异常或用户输入带回模型。
+        if name in ("find_definition", "find_references"):
+            hint = "symbol 请只填单个 Python 标识符，去掉括号和模块前缀。limit 为 1 到 100，file_pattern 为 1 到 200 个字符。"
+        elif name == "read_file":
+            hint = "start_line 从 1 开始，不能超过文件总行数。end_line 可省略，指定时不能小于 start_line。"
+        elif name == "search_code":
+            hint = "query 请输入 1 到 200 个字符的单行关键词。limit 为 1 到 100，file_pattern 为 1 到 200 个字符。"
+        elif name == "list_files":
+            hint = "depth 为 1 到 100，limit 为 1 到 500，offset 从 0 开始。"
+        else:
+            hint = "请核对版本或检索参数"
+        return failure(name, "INVALID_ARGUMENT", hint)
     except (RepositoryError, SQLAlchemyError, OSError):
         return failure(name, "UNAVAILABLE", "仓库读取服务暂不可用", True)
 
@@ -118,27 +129,27 @@ async def invoke(name: str, repository_id: UUID, commit_sha: str, **args) -> Cal
 @mcp.tool()
 async def list_files(repository_id: UUID, commit_sha: str, directory: str = "",
                      depth: int = 2, limit: int = 100, offset: int = 0) -> CallToolResult:
-    """列出仓库目录中的文件。空字符串为根目录，depth=1 只查看当前层。"""
+    """列出 directory 下的文件路径，空串表示根目录，depth=1 只看当前层。按 offset、limit 分页，返回 next_offset，不含文件内容。"""
     return await invoke("list_files", repository_id, commit_sha, directory=directory,
                         depth=depth, limit=limit, offset=offset)
 
 @mcp.tool()
 async def read_file(repository_id: UUID, commit_sha: str, path: str, start_line: int = 1,
                     end_line: int | None = None) -> CallToolResult:
-    """读取相对路径的源码原文。行号从 1 开始，包含结束行；截断后用 next_line 续读。"""
+    """读取相对路径 path 的原文。start_line、end_line 从 1 起且含首尾。返回实际行号与正文，next_line 仅表示文件还有后文。"""
     return await invoke("read_file", repository_id, commit_sha, path=path,
                         start_line=start_line, end_line=end_line)
 
 @mcp.tool()
 async def search_docs(repository_id: UUID, commit_sha: str, query: str) -> CallToolResult:
-    """检索当前版本的项目文档，适合查询使用方式、配置和架构说明。实际代码行为请用源码工具核实。"""
+    """用自然语言 query 检索当前版本的用法、配置或架构说明。返回文档摘录与位置，文档描述不保证符合实际代码行为。"""
     return await invoke("search_docs", repository_id, commit_sha, query=query)
 
 
 @mcp.tool()
 async def search_code(repository_id: UUID, commit_sha: str, query: str,
                       file_pattern: str = "*", limit: int = 20) -> CallToolResult:
-    """按区分大小写的单行关键词搜索源码，支持 *.py 等文件过滤条件。"""
+    """按单行文本 query 搜索，区分大小写，不支持正则。file_pattern 可按 *.py 等模式过滤，最多返回 limit 条匹配位置和单行预览。"""
     return await invoke("search_code", repository_id, commit_sha, query=query,
                         file_pattern=file_pattern, limit=limit)
 
@@ -146,7 +157,7 @@ async def search_code(repository_id: UUID, commit_sha: str, query: str,
 @mcp.tool()
 async def find_definition(repository_id: UUID, commit_sha: str, symbol: str,
                           file_pattern: str = "*.py", limit: int = 20) -> CallToolResult:
-    """按单个 Python 标识符定位函数、方法或类的定义。"""
+    """定位 Python 函数、方法或类的定义。symbol 只填名称，不带括号或模块前缀。返回候选路径、定义起止行和首行预览，不含完整实现。"""
     return await invoke("find_definition", repository_id, commit_sha, symbol=symbol,
                         file_pattern=file_pattern, limit=limit)
 
@@ -154,7 +165,7 @@ async def find_definition(repository_id: UUID, commit_sha: str, symbol: str,
 @mcp.tool()
 async def find_references(repository_id: UUID, commit_sha: str, symbol: str,
                           file_pattern: str = "*.py", limit: int = 20) -> CallToolResult:
-    """查找 Python 符号的候选导入、调用和引用，不能直接证明运行时调用关系。"""
+    """查找 Python 名称的导入、调用或其他引用。symbol 只填单个标识符。返回候选位置和单行预览，不能证明运行时调用关系。"""
     return await invoke("find_references", repository_id, commit_sha, symbol=symbol,
                         file_pattern=file_pattern, limit=limit)
 

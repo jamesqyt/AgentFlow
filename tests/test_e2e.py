@@ -1,364 +1,137 @@
-"""End-to-end tests for the complete multi-agent workflow.
-
-These tests verify the generalized system capabilities (handling diverse prompts like 
-comparisons, tutorials, analysis) while ensuring backward compatibility and 
-robust error handling.
-
-Run with: docker-compose up -d && pytest tests/test_e2e.py -v
-"""
+"""用同一个临时数据库贯通任务 API、同步 Worker 和异步调查。"""
 
 import asyncio
+from unittest.mock import AsyncMock, patch
+from uuid import UUID, uuid4
+
 import pytest
-from httpx import AsyncClient, ASGITransport
-from src.api.main import app
+from celery.exceptions import Retry
+from sqlalchemy.exc import OperationalError
+
+from scripts.demo_client import show_summary
+from src.database.connection import get_sync_db
+from src.database.models import Task
+from src.worker.celery_app import execute_workflow
+
+pytestmark = pytest.mark.e2e
 
 
-# Test configuration
-API_BASE_URL = "http://test"
-MAX_POLL_ATTEMPTS = 30
-POLL_INTERVAL = 2  # seconds
+def test_database_unavailable_before_claim():
+    failure = OperationalError("UPDATE", {}, Exception("private"))
+    with (
+        patch("src.worker.celery_app.get_sync_db", side_effect=failure),
+        patch.object(execute_workflow, "retry", side_effect=Retry()) as retry,
+        patch("src.worker.celery_app.run_workflow") as investigate,
+        pytest.raises(Retry),
+    ):
+        execute_workflow.run(str(uuid4()))
+    retry.assert_called_once()
+    assert "private" not in str(retry.call_args.kwargs["exc"])
+    investigate.assert_not_called()
 
 
-@pytest.mark.asyncio
-@pytest.mark.e2e
-async def test_different_comparison_redis_vs_postgresql():
-    """
-    Test with a completely different comparison topic.
-    Verifies the system is not hardcoded for LangGraph vs CrewAI.
-    """
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=API_BASE_URL) as client:
-        
-        prompt = "Compare Redis and PostgreSQL for caching use cases. What are the pros and cons of each?"
-        print(f"\nExample 1: Testing different comparison: {prompt}")
-        
-        create_response = await client.post(
+async def test_old_pending_task_is_never_claimed(db_session):
+    task = Task(prompt="历史任务", investigation=None)
+    db_session.add(task)
+    await db_session.commit()
+    with patch("src.worker.celery_app.run_workflow") as investigate:
+        await asyncio.to_thread(execute_workflow.run, str(task.id))
+    await db_session.refresh(task)
+    assert task.status == "PENDING"
+    investigate.assert_not_called()
+
+
+async def test_submit_run_and_read(async_client, snapshot, capsys):
+    """替换消息传输与模型网络，保留真实的入队顺序、领取和结果落库。"""
+    scope = snapshot.model_dump(mode="json")
+    source = {"path": "README.md", "start_line": 2, "end_line": 5, "url": "test"}
+    summary = {
+        "sources": [source],
+        "open_questions": ["本机启动失败的原因"],
+        "required_inputs": ["脱敏的启动日志"],
+        "stop_reason": "NEEDS_USER_INPUT",
+        "usage": {
+            "model_calls": 2,
+            "tool_requests": 1,
+            "tool_executions": 1,
+            "tool_attempts": 1,
+            "input_tokens": None,
+            "output_tokens": None,
+            "total_tokens": None,
+            "duration_ms": 520,
+        },
+    }
+
+    async def investigate(prompt, context):
+        assert prompt == "如何启动？本机为什么没启动成功？"
+        assert context == snapshot
+        # 领取事务已提交。调查中重复收到同一任务也不能再请求模型。
+        with get_sync_db() as db:
+            assert db.get(Task, UUID(task_id)).status == "RUNNING"
+        await asyncio.to_thread(execute_workflow.run, task_id)
+        return {
+            **summary,
+            "answer": "运行启动脚本。",
+            "steps": [
+                {
+                    "tool": "search_docs",
+                    "call_id": "doc",
+                    "status": "success",
+                    "error_code": None,
+                    "kind": "source",
+                    "attempts": 1,
+                    "latency_ms": 14,
+                    "args": {"query": "不持久化查询内容"},
+                    "error_message": "不持久化服务异常原文",
+                }
+            ],
+        }
+
+    with patch.object(execute_workflow, "apply_async") as queue:
+        create = await async_client.post(
+            "/api/v1/tasks", json={"prompt": "如何启动？本机为什么没启动成功？", "snapshot": scope}
+        )
+        assert create.status_code == 202
+        task_id = create.json()["task_id"]
+        queue.assert_called_once_with(args=[task_id], retry=False)
+
+    with patch("src.worker.celery_app.run_workflow", side_effect=investigate) as call:
+        await asyncio.to_thread(execute_workflow.run, task_id)
+        await asyncio.to_thread(execute_workflow.run, task_id)
+        call.assert_awaited_once()
+    response = await async_client.get(f"/api/v1/tasks/{task_id}")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "COMPLETED"
+    assert data["result"] == "运行启动脚本。"
+    assert data["investigation"] == {"snapshot": scope, **summary}
+    assert data["agent_logs"][0]["tool"] == "search_docs"
+    assert "不持久化" not in response.text
+    show_summary(data["investigation"])
+    output = capsys.readouterr().out
+    assert "NEEDS_USER_INPUT" in output and "总 Token 未知" in output
+    assert "本机启动失败的原因" in output and "脱敏的启动日志" in output
+
+
+async def test_no_automatic_replay_or_secret_leak(async_client, snapshot):
+    with patch.object(execute_workflow, "apply_async"):
+        response = await async_client.post(
             "/api/v1/tasks",
-            json={"prompt": prompt}
+            json={
+                "prompt": "确认版本",
+                "snapshot": snapshot.model_dump(mode="json"),
+            },
         )
-        assert create_response.status_code == 202
-        task_id = create_response.json()["task_id"]
-        
-        # Wait for approval
-        for _ in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            if status_response.json()["status"] == "AWAITING_APPROVAL":
-                break
-        
-        # Approve
-        await client.post(
-            f"/api/v1/tasks/{task_id}/approve",
-            json={"approved": True, "feedback": "Test approval"}
-        )
-        
-        # Wait for completion
-        completed = False
-        for _ in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            task_status = status_response.json()
-            
-            if task_status["status"] == "COMPLETED":
-                completed = True
-                result = task_status.get("result", "")
-                
-                # Verify result mentions the correct topics (not LangGraph/CrewAI!)
-                assert "Redis" in result or "redis" in result.lower(), "Result should mention Redis"
-                assert "PostgreSQL" in result or "postgres" in result.lower(), "Result should mention PostgreSQL"
-                assert "LangGraph" not in result, "Result should NOT mention LangGraph (old hardcoded topic)"
-                
-                print(f"Result discusses Redis and PostgreSQL: {result[:200]}...")
-                break
-        
-        assert completed, "Task did not complete"
-
-
-@pytest.mark.asyncio
-@pytest.mark.e2e
-async def test_single_topic_research():
-    """
-    Test researching a single topic (not a comparison).
-    Verifies the system handles non-comparison tasks.
-    """
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=API_BASE_URL) as client:
-        
-        prompt = "Research the key features of Kubernetes and explain its main use cases."
-        print(f"\nExample 2: Testing single-topic research: {prompt}")
-        
-        create_response = await client.post(
-            "/api/v1/tasks",
-            json={"prompt": prompt}
-        )
-        task_id = create_response.json()["task_id"]
-        
-        # Wait for approval
-        for _ in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            if status_response.json()["status"] == "AWAITING_APPROVAL":
-                break
-        
-        # Approve
-        await client.post(
-            f"/api/v1/tasks/{task_id}/approve",
-            json={"approved": True}
-        )
-        
-        # Wait for completion
-        for _ in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            task_status = status_response.json()
-            
-            if task_status["status"] == "COMPLETED":
-                result = task_status.get("result", "")
-                assert "Kubernetes" in result or "kubernetes" in result.lower() or "K8s" in result
-                assert len(result) > 100
-                print(f"Single-topic research successful: {result[:200]}...")
-                break
-
-
-@pytest.mark.asyncio
-@pytest.mark.e2e
-async def test_tutorial_request():
-    """
-    Test generating a tutorial (different task type).
-    Verifies the system handles tutorial-style requests.
-    """
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=API_BASE_URL) as client:
-        
-        prompt = "Create a beginner's tutorial for setting up Docker on a new machine."
-        print(f"\nExample 3: Testing tutorial generation: {prompt}")
-        
-        create_response = await client.post(
-            "/api/v1/tasks",
-            json={"prompt": prompt}
-        )
-        task_id = create_response.json()["task_id"]
-        
-        # Wait for approval
-        for _ in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            if status_response.json()["status"] == "AWAITING_APPROVAL":
-                break
-        
-        # Approve
-        await client.post(
-            f"/api/v1/tasks/{task_id}/approve",
-            json={"approved": True}
-        )
-        
-        # Wait for completion
-        for _ in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            task_status = status_response.json()
-            
-            if task_status["status"] == "COMPLETED":
-                result = task_status.get("result", "")
-                assert "Docker" in result or "docker" in result.lower()
-                # Tutorial should have step-like language
-                tutorial_indicators = ["step", "first", "install", "setup", "how to"]
-                has_tutorial_language = any(indicator in result.lower() for indicator in tutorial_indicators)
-                assert has_tutorial_language, "Result should read like a tutorial"
-                print(f"Tutorial generation successful: {result[:200]}...")
-                break
-
-
-@pytest.mark.asyncio
-@pytest.mark.e2e
-async def test_analysis_request():
-    """
-    Test generating an analysis (different task type).
-    Verifies the system handles analysis-style requests.
-    """
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=API_BASE_URL) as client:
-        
-        prompt = "Analyze the trade-offs between microservices and monolithic architectures."
-        print(f"\nExample 4: Testing analysis generation: {prompt}")
-        
-        create_response = await client.post(
-            "/api/v1/tasks",
-            json={"prompt": prompt}
-        )
-        task_id = create_response.json()["task_id"]
-        
-        # Wait for approval
-        for _ in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            if status_response.json()["status"] == "AWAITING_APPROVAL":
-                break
-        
-        # Approve
-        await client.post(
-            f"/api/v1/tasks/{task_id}/approve",
-            json={"approved": True}
-        )
-        
-        # Wait for completion
-        for _ in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            task_status = status_response.json()
-            
-            if task_status["status"] == "COMPLETED":
-                result = task_status.get("result", "")
-                assert "microservices" in result.lower() or "monolithic" in result.lower()
-                analysis_indicators = ["trade-off", "advantage", "disadvantage", "consider", "however"]
-                has_analysis_language = any(indicator in result.lower() for indicator in analysis_indicators)
-                assert has_analysis_language, "Result should read like an analysis"
-                print(f"Analysis generation successful: {result[:200]}...")
-                break
-
-
-@pytest.mark.asyncio
-@pytest.mark.e2e
-async def test_original_backward_compatibility():
-    """
-    Test the complete multi-agent workflow with the original hardcoded task.
-    
-    This ensures backward compatibility for the original LangGraph vs CrewAI test case
-    and verifies detailed log info and status transitions.
-    """
-    TEST_PROMPT = "Research the key features of LangGraph and CrewAI. Write a short comparison summary for a technical audience."
-    
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=API_BASE_URL) as client:
-        
-        print(f"\nExample 5: Testing backward compatibility: {TEST_PROMPT}")
-        create_response = await client.post(
-            "/api/v1/tasks",
-            json={"prompt": TEST_PROMPT}
-        )
-        assert create_response.status_code == 202
-        task_id = create_response.json()["task_id"]
-        print(f"Task created: {task_id}")
-        
-        # Wait for AWAITING_APPROVAL
-        approval_reached = False
-        for attempt in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            task_status = status_response.json()
-            current_status = task_status["status"]
-            
-            if current_status == "AWAITING_APPROVAL":
-                approval_reached = True
-                
-                # Check detailed logs (feature from original test)
-                agent_logs = task_status.get("agent_logs", [])
-                assert len(agent_logs) >= 3, f"Expected logs, got {len(agent_logs)}"
-                agent_names = [log["agent"] for log in agent_logs]
-                assert "ResearchAgent" in agent_names
-                assert "WritingAgent" in agent_names
-                
-                print("Reached AWAITING_APPROVAL with correct logs")
-                break
-            elif current_status == "FAILED":
-                pytest.fail(f"Task failed: {task_status.get('result')}")
-        
-        assert approval_reached, "Task did not reach AWAITING_APPROVAL"
-        
-        # Approve
-        approval_response = await client.post(
-            f"/api/v1/tasks/{task_id}/approve",
-            json={"approved": True, "feedback": "Automated test approval"}
-        )
-        assert approval_response.status_code == 200
-        
-        # Wait for completion
-        completed = False
-        for attempt in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            task_status = status_response.json()
-            current_status = task_status["status"]
-            
-            if current_status == "COMPLETED":
-                completed = True
-                result = task_status.get("result", "")
-                
-                # Verify result content (original requirements)
-                assert "LangGraph" in result or "langgraph" in result.lower()
-                assert "CrewAI" in result or "crewai" in result.lower()
-                assert len(result) > 50
-                
-                # Verify final logs
-                agent_logs = task_status.get("agent_logs", [])
-                assert len(agent_logs) >= 5, "Expected more logs in final state"
-                
-                print(f"Backward compatibility verified! Result matches original requirements.")
-                break
-        
-        assert completed, "Task did not complete"
-
-
-@pytest.mark.asyncio
-@pytest.mark.e2e
-async def test_task_rejection():
-    """
-    Test that rejecting a task properly updates the status to FAILED.
-    """
-    TEST_PROMPT = "Research something for rejection test."
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=API_BASE_URL) as client:
-        
-        create_response = await client.post(
-            "/api/v1/tasks",
-            json={"prompt": TEST_PROMPT}
-        )
-        task_id = create_response.json()["task_id"]
-        
-        # Wait for approval
-        for _ in range(MAX_POLL_ATTEMPTS):
-            await asyncio.sleep(POLL_INTERVAL)
-            status_response = await client.get(f"/api/v1/tasks/{task_id}")
-            if status_response.json()["status"] == "AWAITING_APPROVAL":
-                break
-        
-        # Reject
-        approval_response = await client.post(
-            f"/api/v1/tasks/{task_id}/approve",
-            json={"approved": False, "feedback": "Test rejection"}
-        )
-        assert approval_response.status_code == 200
-        
-        # Check final status
-        final_status = await client.get(f"/api/v1/tasks/{task_id}")
-        assert final_status.json()["status"] in ["FAILED", "REJECTED"]
-        print("Task rejection handled correctly")
-
-
-@pytest.mark.asyncio
-@pytest.mark.e2e
-async def test_invalid_approval_on_non_pending_task():
-    """
-    Test that approving a task not in AWAITING_APPROVAL state returns error.
-    """
-    TEST_PROMPT = "Assume strict state checks."
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url=API_BASE_URL) as client:
-        
-        create_response = await client.post(
-            "/api/v1/tasks",
-            json={"prompt": TEST_PROMPT}
-        )
-        task_id = create_response.json()["task_id"]
-        
-        # Try to approve immediately (task is PENDING/RUNNING)
-        approval_response = await client.post(
-            f"/api/v1/tasks/{task_id}/approve",
-            json={"approved": True}
-        )
-        
-        assert approval_response.status_code == 400
-        assert "not awaiting approval" in approval_response.json()["detail"].lower()
-        print("Invalid approval state check passed")
+    task_id = response.json()["task_id"]
+    failure = AsyncMock(side_effect=ExceptionGroup("MCP", [TimeoutError("secret-from-provider")]))
+    with patch("src.worker.celery_app.run_workflow", failure):
+        with pytest.raises(RuntimeError, match="TimeoutError") as error:
+            await asyncio.to_thread(execute_workflow.run, task_id)
+        await asyncio.to_thread(execute_workflow.run, task_id)
+    failure.assert_awaited_once()
+    response = await async_client.get(f"/api/v1/tasks/{task_id}")
+    data = response.json()
+    assert data["status"] == "FAILED"
+    assert data["result"] is None
+    assert "TimeoutError" in data["investigation"]["error"]
+    assert "secret-from-provider" not in response.text + str(error.value)

@@ -3,15 +3,14 @@ import os
 import unittest
 from unittest.mock import patch
 
-from src.agents.tools import get_tool_by_name
-from src.agents.web_search import SearchError
+from src.agents.web_search import SearchError, web_search
 
 
 @patch.dict(os.environ, {"TAVILY_API_KEY": "test-a", "SERPAPI_API_KEY": "test-b"})
 @patch("src.agents.web_search._fetch")
 class WebSearchTests(unittest.TestCase):
     def search(self, **kwargs):
-        return json.loads(get_tool_by_name("web_search").invoke({"query": "public", **kwargs}))
+        return json.loads(web_search.invoke({"query": "public", **kwargs}))
 
     def test_tavily_first(self, fetch):
         hit = {"url": "https://example.org", "content": "x" * 2000}
@@ -49,7 +48,7 @@ class WebSearchTests(unittest.TestCase):
 
     def test_legacy_string_input(self, fetch):
         fetch.return_value = [{"url": "https://example.org"}]
-        data = get_tool_by_name("web_search").invoke("query")
+        data = web_search.invoke("query")
         self.assertEqual(json.loads(data)["provider"], "tavily")
 
 

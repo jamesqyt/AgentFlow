@@ -1,53 +1,34 @@
-"""Pydantic schemas for API request/response models."""
+"""仓库调查的请求与响应。"""
 
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
+from src.tools.schemas import ToolContext
 
-# --- Request Schemas ---
 
 class TaskCreate(BaseModel):
-    """Request body for creating a new task."""
-    prompt: str = Field(..., description="The user prompt for the agent workflow")
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
+    prompt: str = Field(min_length=1, description="要在指定仓库版本中查证的问题")
+    snapshot: ToolContext
 
-class TaskApprove(BaseModel):
-    """Request body for approving a task."""
-    approved: bool = Field(..., description="Whether the task is approved")
-    feedback: str | None = Field(None, description="Optional feedback for the task")
-
-
-# --- Response Schemas ---
 
 class TaskCreateResponse(BaseModel):
-    """Response after creating a task (202 Accepted)."""
-    task_id: UUID
-    status: str
-
-
-class TaskApproveResponse(BaseModel):
-    """Response after approving a task."""
     task_id: UUID
     status: str
 
 
 class TaskResponse(BaseModel):
-    """Full task details response."""
+    model_config = ConfigDict(from_attributes=True)
+
     id: UUID
     prompt: str
     status: str
     result: str | None
+    investigation: dict[str, Any] | None = None
     agent_logs: list[dict[str, Any]] | None
     created_at: datetime
     updated_at: datetime
-
-    class Config:
-        from_attributes = True
-
-
-class ErrorResponse(BaseModel):
-    """Standard error response."""
-    detail: str

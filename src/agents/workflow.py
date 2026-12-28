@@ -1,185 +1,56 @@
-"""LangGraph workflow definition for the multi-agent system."""
+"""API 后台任务和命令行共用的仓库调查流程。"""
 
-from typing import Any, Literal
+from time import perf_counter
 
-from langgraph.graph import StateGraph, START, END
-from langgraph.checkpoint.memory import MemorySaver
-from langgraph.types import interrupt, Command
+import httpx
+from langchain.agents import create_agent
+from langchain.agents.middleware import ModelCallLimitMiddleware, ToolCallLimitMiddleware
 
-from src.agents.state import WorkflowState, WorkflowStatus
-from src.agents.research_agent import research_node
-from src.agents.writing_agent import writing_node
-from src.shared.redis_client import delete_workspace
-
-
-# Create a global checkpointer for state persistence
-_checkpointer = MemorySaver()   # 把检查点保存在进程内存中的实现
-
-
-def approval_node(state: WorkflowState) -> Command[Literal["finalize", "failed"]]:
-    """
-    Approval node that pauses for human review.
-    
-    This node uses LangGraph's interrupt() to pause execution and wait
-    for human approval via the API.
-    
-    Args:
-        state: Current workflow state with draft
-        
-    Returns:
-        Command to route to finalize or failed based on approval
-    """
-    draft = state.get("draft", "")
-    task_id = state.get("task_id", "")
-    
-    # Pause and wait for human approval
-    # The value passed to interrupt() is returned under __interrupt__ to the caller
-    approval_response = interrupt({     # 执行中断
-        "question": "Do you approve this draft?",
-        "task_id": task_id,
-        "draft": draft,
-    })
-    
-    # approval_response is the value passed to Command(resume=...) when resuming
-    if isinstance(approval_response, dict):
-        approved = approval_response.get("approved", False)
-        feedback = approval_response.get("feedback", "")
-    else:
-        approved = bool(approval_response)
-        feedback = ""
-    
-    if approved:
-        # 指定下一个执行节点，同时更新共享状态
-        return Command(goto="finalize", update={"approved": True, "feedback": feedback})
-    else:
-        return Command(goto="failed", update={"approved": False, "feedback": feedback})
+from src.agents.research_agent import (
+    REPOSITORY_PROMPT,
+    TOOL_LIMIT,
+    execute_tool,
+    investigation_result,
+    select_action,
+)
+from src.shared.llm_provider import get_llm
+from src.tools.manager import ToolManager
+from src.tools.mcp_client import repository_client
+from src.tools.schemas import ToolContext
 
 
-def finalize_node(state: WorkflowState) -> dict[str, Any]:
-    """
-    Finalize node that completes the workflow.
-    
-    Args:
-        state: Current workflow state
-        
-    Returns:
-        Final state with result
-    """
-    task_id = state.get("task_id", "")
-    draft = state.get("draft", "")
-    
-    # Clean up Redis workspace
-    delete_workspace(task_id)   # 清理 Redis 临时工作区
-    
-    return {
-        "result": draft,
-        "status": WorkflowStatus.COMPLETED,
-    }
+def create_workflow(tools: list[dict], http: httpx.AsyncClient):
+    """直接使用 create_agent 构建的 LangGraph，模型根据每轮反馈选择下一步。"""
+    return create_agent(
+        model=get_llm(temperature=0, timeout=90, max_retries=0, http_async_client=http),
+        tools=tools,
+        context_schema=ToolManager,
+        system_prompt=REPOSITORY_PROMPT,
+        middleware=[
+            select_action,
+            execute_tool,
+            ToolCallLimitMiddleware(run_limit=TOOL_LIMIT),
+            ModelCallLimitMiddleware(run_limit=TOOL_LIMIT + 1),
+        ],
+    )
 
 
-def failed_node(state: WorkflowState) -> dict[str, Any]:
-    """
-    Failed node for when approval is rejected.
-    
-    Args:
-        state: Current workflow state
-        
-    Returns:
-        Updated state with failed status
-    """
-    task_id = state.get("task_id", "")
-    feedback = state.get("feedback", "Draft was rejected")
-    
-    # Clean up Redis workspace
-    delete_workspace(task_id)
-    
-    return {
-        "error": feedback,
-        "status": WorkflowStatus.FAILED,
-    }
-
-
-def create_workflow() -> StateGraph:
-    """
-    Create the LangGraph workflow for the multi-agent system.
-    
-    Workflow:
-    START -> research -> writing -> approval -> finalize -> END
-                                        |
-                                        +-> failed -> END
-    
-    Returns:
-        Compiled StateGraph ready for execution
-    """
-    builder = StateGraph(WorkflowState)     # 创建图，状态是 WorkflowState
-    
-    # Add nodes
-    builder.add_node("research", research_node)
-    builder.add_node("writing", writing_node)
-    builder.add_node("approval", approval_node)
-    builder.add_node("finalize", finalize_node)
-    builder.add_node("failed", failed_node)
-    
-    # Add edges
-    builder.add_edge(START, "research")
-    builder.add_edge("research", "writing")
-    builder.add_edge("writing", "approval")
-    # approval node uses Command(goto=...) for routing, no explicit edges needed
-    builder.add_edge("finalize", END)
-    builder.add_edge("failed", END)
-    
-    # Compile with checkpointer for interrupt/resume support
-    return builder.compile(checkpointer=_checkpointer)
-
-
-def run_workflow(
-    task_id: str,
-    prompt: str,
-    resume: bool = False,
-    resume_value: Any = None,
-) -> dict[str, Any]:
-    """
-    Run the workflow for a task.
-    
-    Args:
-        task_id: UUID of the task (used as thread_id for persistence)
-        prompt: The user's prompt
-        resume: Whether this is a resume operation
-        resume_value: Value to pass when resuming (e.g., approval response)
-        
-    Returns:
-        Workflow result state
-    """
-    graph = create_workflow()
-    config = {"configurable": {"thread_id": task_id}}
-    
-    if resume:
-        # Resume from interrupt with the provided value
-        result = graph.invoke(Command(resume=resume_value), config=config)
-    else:
-        # Start new workflow
-        initial_state: WorkflowState = {
-            "task_id": task_id,
-            "prompt": prompt,
-            "status": WorkflowStatus.RUNNING,
-        }
-        # 当工作流发生中断时，graph.invoke() 会返回包含中断信息的结果
-        result = graph.invoke(initial_state, config=config)
-    
-    return result
-
-
-def get_interrupt_info(result: dict[str, Any]) -> dict[str, Any] | None:
-    """
-    Extract interrupt information from a workflow result.
-    
-    Args:
-        result: Workflow execution result
-        
-    Returns:
-        Interrupt info dict or None if not interrupted
-    """
-    interrupt_data = result.get("__interrupt__")
-    if interrupt_data and len(interrupt_data) > 0:
-        return interrupt_data[0].value
-    return None
+async def run_workflow(prompt: str, context: ToolContext) -> dict:
+    """一次调查绑定一个快照，只发现一次工具，正常结束或异常退出均关闭连接。"""
+    if not prompt.strip():
+        raise ValueError("请提供调查问题")
+    started = perf_counter()
+    # Worker 每次 asyncio.run 都会关闭事件循环。模型连接仅在本次调查内复用，
+    # 避免下一条任务从 SDK 缓存取出绑定旧循环的 HTTP 连接。
+    async with repository_client() as session, httpx.AsyncClient(timeout=90) as http:
+        manager = ToolManager(session, context)
+        tools = await manager.discover()
+        if not tools:
+            raise RuntimeError("当前没有可用的仓库工具")
+        workflow = create_workflow(tools, http)
+        result = await workflow.ainvoke(
+            {"messages": [{"role": "user", "content": prompt}]}, context=manager
+        )
+    report = investigation_result(result["messages"])
+    report["usage"]["duration_ms"] = round((perf_counter() - started) * 1000)
+    return report

@@ -1,108 +1,123 @@
-"""Tests for API endpoints."""
+"""任务 API 测试。只替换队列投递，保留真实路由与数据库事务。"""
+
+from unittest.mock import Mock
+from uuid import UUID, uuid4
 
 import pytest
-from unittest.mock import patch, MagicMock
+from sqlalchemy import select
+
+from src.database.connection import get_sync_db
+from src.database.models import Task
 
 
-class TestHealthEndpoint:
-    """Tests for the health check endpoint."""
-    
-    def test_health_check(self, test_client):
-        """Test that health endpoint returns healthy status."""
-        response = test_client.get("/health")
-        
-        assert response.status_code == 200
-        assert response.json() == {"status": "healthy"}
+@pytest.fixture(autouse=True)
+def enqueue(monkeypatch):
+    publish = Mock()
+    monkeypatch.setattr("src.api.routes.tasks.execute_workflow.apply_async", publish)
+    return publish
 
 
-class TestCreateTask:
-    """Tests for POST /api/v1/tasks endpoint."""
-    
-    @patch("src.api.routes.tasks.execute_workflow")
-    @patch("src.api.routes.tasks.create_task")
-    async def test_create_task_success(
-        self,
-        mock_create_task,
-        mock_execute_workflow,
-        async_client,
-        sample_prompt,
+@pytest.fixture
+def payload(snapshot):
+    return {"prompt": "如何启动项目？", "snapshot": snapshot.model_dump(mode="json")}
+
+
+async def test_health_check(async_client):
+    response = await async_client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "healthy"}
+
+
+async def test_submit_and_read_result(async_client, payload, enqueue):
+    source = {"path": "README.md", "start_line": 5, "end_line": 7}
+
+    def run_worker(*, args, retry):
+        # 在投递返回前使用另一条连接读取任务，验证数据库已经提交。
+        with get_sync_db() as db:
+            task = db.get(Task, UUID(args[0]))
+            assert task.status == "PENDING"
+            assert task.investigation == {"snapshot": payload["snapshot"]}
+            task.status = "COMPLETED"
+            task.result = "使用 Docker Compose 启动。"
+            task.investigation = {**task.investigation, "sources": [source]}
+            task.agent_logs = [{"tool": "read_file"}]
+
+    enqueue.side_effect = run_worker
+    response = await async_client.post("/api/v1/tasks", json=payload)
+    assert response.status_code == 202
+    assert response.json()["status"] == "PENDING"
+    key = response.json()["task_id"]
+    enqueue.assert_called_once_with(args=[key], retry=False)
+
+    response = await async_client.get(f"/api/v1/tasks/{key}")
+    assert response.status_code == 200
+    task = response.json()
+    assert task["id"] == key
+    assert task["prompt"] == payload["prompt"]
+    assert task["status"] == "COMPLETED"
+    assert task["result"] == "使用 Docker Compose 启动。"
+    assert task["investigation"] == {"snapshot": payload["snapshot"], "sources": [source]}
+    assert task["agent_logs"] == [{"tool": "read_file"}]
+
+
+async def test_reject_invalid_requests(async_client, payload, enqueue, db_session):
+    for invalid in (
+        {"prompt": "旧版请求"},
+        {"snapshot": payload["snapshot"]},
+        {**payload, "prompt": ""},
+        {**payload, "prompt": "   "},
+        {**payload, "approved": True},
+        {**payload, "snapshot": {**payload["snapshot"], "commit_sha": "main"}},
+        {**payload, "snapshot": {**payload["snapshot"], "extra": 1}},
     ):
-        """Test creating a task returns 202 with task_id."""
-        import uuid
-        task_id = uuid.uuid4()
-        
-        # Mock the database task
-        mock_task = MagicMock()
-        mock_task.id = task_id
-        mock_task.status = "PENDING"
-        mock_create_task.return_value = mock_task
-        
-        # Mock Celery task
-        mock_execute_workflow.delay = MagicMock()
-        
-        response = await async_client.post(
-            "/api/v1/tasks",
-            json={"prompt": sample_prompt}
-        )
-        
-        # Note: This may fail due to dependency injection needs
-        # The actual test would need proper DI setup
-        assert response.status_code in [202, 500]  # Allow 500 for DI issues
-    
-    def test_create_task_missing_prompt(self, test_client):
-        """Test that missing prompt returns 422."""
-        response = test_client.post(
-            "/api/v1/tasks",
-            json={}
-        )
-        
+        response = await async_client.post("/api/v1/tasks", json=invalid)
         assert response.status_code == 422
 
-
-class TestGetTask:
-    """Tests for GET /api/v1/tasks/{task_id} endpoint."""
-    
-    def test_get_task_not_found(self, test_client):
-        """Test that non-existent task returns 404."""
-        import uuid
-        fake_id = str(uuid.uuid4())
-        
-        response = test_client.get(f"/api/v1/tasks/{fake_id}")
-        
-        # Note: May return 500 if DB not initialized in test context
-        assert response.status_code in [404, 500]
-    
-    def test_get_task_invalid_uuid(self, test_client):
-        """Test that invalid UUID returns 422."""
-        response = test_client.get("/api/v1/tasks/not-a-uuid")
-        
-        assert response.status_code == 422
+    payload["snapshot"]["commit_sha"] = "b" * 40
+    response = await async_client.post("/api/v1/tasks", json=payload)
+    assert response.status_code == 404
+    enqueue.assert_not_called()
+    assert await db_session.scalar(select(Task)) is None
 
 
-class TestApproveTask:
-    """Tests for POST /api/v1/tasks/{task_id}/approve endpoint."""
-    
-    def test_approve_task_not_found(self, test_client):
-        """Test that approving non-existent task returns 404."""
-        import uuid
-        fake_id = str(uuid.uuid4())
-        
-        response = test_client.post(
-            f"/api/v1/tasks/{fake_id}/approve",
-            json={"approved": True}
-        )
-        
-        # Note: May return 500 if DB not initialized
-        assert response.status_code in [404, 500]
-    
-    def test_approve_task_invalid_body(self, test_client):
-        """Test that invalid approval body returns 422."""
-        import uuid
-        fake_id = str(uuid.uuid4())
-        
-        response = test_client.post(
-            f"/api/v1/tasks/{fake_id}/approve",
-            json={}
-        )
-        
-        assert response.status_code == 422
+async def test_queue_unavailable(async_client, payload, enqueue, db_session):
+    enqueue.side_effect = ConnectionError("private-broker-url")
+    response = await async_client.post("/api/v1/tasks", json=payload)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "调查任务入队失败"}
+    task = await db_session.scalar(select(Task))
+    assert task.status == "FAILED"
+    assert task.investigation == {"snapshot": payload["snapshot"], "error": "调查任务入队失败"}
+
+
+async def test_queue_timeout_after_claim(async_client, payload, enqueue, db_session):
+    def claim_then_timeout(*, args, retry):
+        with get_sync_db() as db:
+            task = db.get(Task, UUID(args[0]))
+            task.status = "RUNNING"
+        raise TimeoutError
+
+    enqueue.side_effect = claim_then_timeout
+    response = await async_client.post("/api/v1/tasks", json=payload)
+    task = await db_session.scalar(select(Task))
+    assert response.status_code == 202
+    assert response.json() == {"task_id": str(task.id), "status": "RUNNING"}
+    assert task.status == "RUNNING"
+    assert task.investigation == {"snapshot": payload["snapshot"]}
+
+
+async def test_history_is_read_only(async_client, db_session):
+    old = Task(prompt="旧问题", status="AWAITING_APPROVAL", investigation=None)
+    db_session.add(old)
+    await db_session.commit()
+    path = f"/api/v1/tasks/{old.id}"
+    response = await async_client.get(path)
+    assert response.status_code == 200
+    assert response.json()["status"] == "AWAITING_APPROVAL"
+    assert response.json()["investigation"] is None
+    assert (await async_client.post(f"{path}/approve", json={"approved": True})).status_code == 404
+
+
+async def test_missing_task(async_client):
+    assert (await async_client.get(f"/api/v1/tasks/{uuid4()}")).status_code == 404
+    assert (await async_client.get("/api/v1/tasks/not-a-uuid")).status_code == 422

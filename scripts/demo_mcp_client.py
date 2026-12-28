@@ -1,8 +1,9 @@
-"""在 Worker 内演示源码查询，指定 --query 时检索文档并回查第一条证据。"""
+"""在 Worker 内演示源码查询、文档检索或由模型自主选择工具。"""
 
 import argparse
 import asyncio
 
+from scripts.demo_client import show_summary
 from src.tools.manager import ToolManager
 from src.tools.mcp_client import repository_client
 from src.tools.schemas import ToolContext
@@ -37,7 +38,29 @@ async def show_docs(manager: ToolManager, query: str):
             print(original.data["content"])
 
 
-async def demo(context: ToolContext, query: str | None = None):
+async def demo(context: ToolContext, query: str | None = None, ask: str | None = None):
+    if ask is not None:
+        from src.agents.workflow import run_workflow
+
+        # 和 Celery Worker 共用入口，不重复建立 MCP 会话。
+        print("仓库快照", context.repository_id, context.commit_sha)
+        print("问题", ask)
+        result = await run_workflow(ask, context)
+        for number, step in enumerate(result["steps"], 1):
+            print(
+                f"[{number}] {step['tool']} {step['args']} → {step['status']} "
+                f"({step['attempts']} 次尝试，{step['latency_ms']} ms)"
+            )
+            if step["error_code"]:
+                print("   ", step["error_code"], step["error_message"])
+            for source in step["sources"][:3]:
+                print("   ", source.get("label", source.get("kind", "原文")), source["url"])
+            if len(step["sources"]) > 3:
+                print(f"    另有 {len(step['sources']) - 3} 处位置")
+        print("回答", result["answer"])
+        show_summary(result)
+        return
+
     async with repository_client() as session:
         manager = ToolManager(session, context)
         schemas = await manager.discover()
@@ -66,10 +89,14 @@ async def demo(context: ToolContext, query: str | None = None):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()      # 获取命令行参数
+    parser = argparse.ArgumentParser()  # 获取命令行参数
     parser.add_argument("repository_id")
     parser.add_argument("commit_sha")
-    parser.add_argument("--query", help="查询文档并回查原文，可能调用外部向量和重排服务")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--query", help="查询文档并回查原文，可能调用外部向量和重排服务")
+    mode.add_argument(
+        "--ask", help="由大模型自主查询当前快照，问题和工具返回的片段将发送给配置的模型"
+    )
     args = parser.parse_args()
     context = ToolContext(repository_id=args.repository_id, commit_sha=args.commit_sha)
-    asyncio.run(demo(context, args.query))
+    asyncio.run(demo(context, args.query, args.ask))

@@ -1,100 +1,95 @@
-# Multi-Agent System using LangGraph
+# AgentFlow · 只读代码仓库调查助手
 
-A production-ready, general-purpose multi-agent system using LangGraph for orchestration, Redis for state management, Celery for asynchronous tasks, and FastAPI for the backend.
+导入公开 GitHub 仓库，选定一次提交，然后提问。单个 Agent 可以查定义、追踪调用、阅读源码和检索项目文档。你可以打开回答附带的 GitHub 链接，在同一版本核对原文。
 
-![Architecture Overview](https://img.shields.io/badge/Architecture-Event%20Driven-blue) ![Python](https://img.shields.io/badge/Python-3.11+-green) ![FastAPI](https://img.shields.io/badge/FastAPI-0.109+-teal)
+例如，原版项目的 `search_general` 名称像一个网页搜索工具。要确认普通调用做了什么，可以顺着它对 `llm_research` 的调用读到模型请求。
 
-## Overview
+## 本地启动
 
-This system allows **collaborative AI agents** to work together to solve complex tasks. Unlike simple chatbots, this framework orchestrates specialized agents—a **Research Agent** that gathers information and a **Writing Agent** that synthesizes it—to produce high-quality, comprehensive outputs for **any** user request.
+准备 Docker 和 Docker Compose。在项目根目录执行以下 PowerShell 命令。已有 `.env` 时保留本机配置。
 
-**Key Capabilities:**
-- **Dynamic Research**: Automatically identifies research topics from your prompt (e.g., "Compare X vs Y", "How to install Z").
-- **Adaptive Writing**: intelligent template selection for Comparisons, Tutorials, Analyses, and Summaries.
-- **Human-in-the-Loop**: Inspect and approve drafts before they are finalized.
-- **Production Architecture**: Scalable, async design with persistent state and real-time updates.
-
-## Architecture
-
-![System Architecture](assets/System%20Architecture.png)
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for detailed diagrams and component breakdown.
-
-## Quick Start
-
-### Prerequisites
-- Docker & Docker Compose
-- API Key for Groq or OpenAI
-
-### 1. Configure Environment
-Copy the example file and add your API key:
-```bash
-cp .env.example .env
-# Edit .env:
-# LLM_API_KEY=your_key_here
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-### 2. Start Services
-Launch the entire stack (API, DB, Redis, Worker):
-```bash
-docker-compose up -d
+- 在 `.env` 中配置 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。使用支持工具调用的 OpenAI 兼容模型。问题和工具读取的片段会发给该模型。
+- 只查源码时可设 `RAG_AUTO_INDEX=false`。默认开启文档索引，需要按[文档检索说明](src/rag/README.md)配置 `EMBED_*` 和 `RERANK_*`。索引和检索可能把文档片段及查询发给外部服务并产生费用。
+- **从旧版升级时**，先在旧服务处理完排队、执行中和待审批的任务。旧审批依赖 Worker 进程内的检查点。升级后历史任务只读，无法恢复旧审批。
+
+```powershell
+docker compose up -d --build
+docker compose ps -a
 ```
 
-### 3. Create a Task
-The system handles natural language prompts automatically:
+打开 [Swagger](http://localhost:8000/docs)。一次性服务 `mcp-init` 显示 `Exited (0)` 表示初始化成功。
 
-**Comparison Task:**
-```bash
-curl -X POST http://localhost:8000/api/v1/tasks \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "Compare Redis vs PostgreSQL for caching"}'
+## 第一次调查
+
+### 1. 导入一个可复现的版本
+
+在 PowerShell 中执行以下命令。也可以在 Swagger 使用 `POST /api/v1/repositories` 和 `GET /api/v1/repositories/{id}`。
+
+```powershell
+$api = "http://localhost:8000/api/v1"
+$body = @{
+    url = "https://github.com/jamesqyt/multi-agent-system-using-langgraph"
+    revision = "4842c34"
+} | ConvertTo-Json
+$repo = Invoke-RestMethod -Method Post -Uri "$api/repositories" -ContentType "application/json" -Body $body
+do {
+    Start-Sleep -Seconds 2
+    $repo = Invoke-RestMethod "$api/repositories/$($repo.id)"
+} while ($repo.status -eq "IMPORTING")
+if ($repo.status -ne "READY") { throw $repo.error }
+$repo | Select-Object id, commit_sha, status
 ```
 
-**Tutorial Task:**
-```bash
-curl -X POST http://localhost:8000/api/v1/tasks \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "Create a beginner tutorial for Docker setup"}'
+`READY` 表示源码可读。要查文档，可在 Swagger 查询 `GET /api/v1/repositories/{repository_id}/revisions/{commit_sha}/index`，确认 `active_index_id` 有值。关闭自动索引后，可对同一路径发送 `POST` 手动构建。
+
+### 2. 提问并等待结果
+
+在同一个 PowerShell 窗口运行示例客户端。它在 Worker 容器里通过 HTTP 访问 API，提交一次任务，随后轮询并打印回答和来源。
+
+```powershell
+docker compose exec worker python -m scripts.demo_client $repo.id $repo.commit_sha "普通调用 search_general 会联网搜索网页吗？" --base-url http://api:8000
 ```
 
-**Analysis Task:**
-```bash
-curl -X POST http://localhost:8000/api/v1/tasks \
-  -H "Content-Type: application/json" \
-  -d '{"prompt": "Analyze microservices vs monolithic architecture"}'
+如果本机已安装 Python 和 `httpx`，可直接执行 `python scripts/demo_client.py $repo.id $repo.commit_sha "普通调用 search_general 会联网搜索网页吗？"`。默认访问 `http://localhost:8000`。
+
+### 3. 在 Swagger 核对请求与结果
+
+向 `POST /api/v1/tasks` 提交以下 JSON。请将示例 UUID 换成第 1 步的 `id`，并使用该仓库已登记的完整 40 位 SHA。新任务必须包含 `prompt` 和 `snapshot`。
+
+```json
+{
+  "prompt": "普通调用 search_general 会联网搜索网页吗？",
+  "snapshot": {
+    "repository_id": "b22a567c-50fe-43f4-a34d-4465e38ae969",
+    "commit_sha": "4842c3478033543b68873f68f5e5205f50eba755"
+  }
+}
 ```
 
-### 4. Monitor & Approve
-Check task status and approve the draft:
-```bash
-# Get Status
-curl http://localhost:8000/api/v1/tasks/{task_id}
+HTTP 202 响应包含 `task_id` 和 `status`。用 `GET /api/v1/tasks/{task_id}` 查询进度。已通过客户端提交时，复制查询地址末尾的任务 ID 即可，无需再次提交。
 
-# Approve
-curl -X POST http://localhost:8000/api/v1/tasks/{task_id}/approve \
-  -H "Content-Type: application/json" \
-  -d '{"approved": true}'
-```
+| 状态 | 如何查看 |
+| --- | --- |
+| `PENDING` / `RUNNING` | 任务已排队或正在执行，稍后再次查询 |
+| `COMPLETED` | `result` 是文本回答，`investigation.snapshot` 是所查版本，`investigation.sources` 提供路径、行号和链接 |
+| `FAILED` | 查看 `investigation.error`，必要时检查 Worker 日志 |
 
-## Technology Stack
+任务自动结束，无需审批。`agent_logs` 记录工具执行摘要。若提交时收到 HTTP 404，请核对仓库 ID 和 SHA 是否对应同一份已登记的快照。服务日志可用 `docker compose logs --tail 100 worker repository-mcp` 查看。
 
-| Component | Technology | Role |
-|-----------|------------|------|
-| **Orchestration** | **LangGraph** | Manages agent state and workflow structure |
-| **API** | **FastAPI** | Async REST endpoints & WebSockets |
-| **Queue** | **Celery** | Asynchronous task processing |
-| **Database** | **PostgreSQL** | Persistent storage for tasks and results |
-| **State/Cache** | **Redis** | High-speed agent workspace & broker |
-| **LLM** | **LangChain** | LLM abstraction (OpenAI / Groq) |
+Step 06 的新任务还会返回 `investigation.stop_reason`、`open_questions`、`required_inputs` 和 `usage`。例如 `NEEDS_USER_INPUT` 表示调查已结束，仍需用户提供脱敏的运行信息。`BUDGET_EXHAUSTED` 表示已用完工具额度，需要结合回答和实际来源判断结论是否充分。详见[多轮调查说明](ARCHITECTURE.md#step-06-多轮调查)。
 
-## Testing
+## 开发与验证
 
-Run the end-to-end test suite to verify system health:
+- [架构和代码入口](ARCHITECTURE.md) · [仓库导入与同步](src/api/routes/repositories.py) · [源码查询接口](src/api/routes/code.py)
+- [MCP 工具测试与直接提问](src/mcp_server/README.md) · [文档索引与检索](src/rag/README.md)
+- [固定版本问答评测](evals/repository/README.md) · [原版任务回放](scripts/baseline.py)
 
-```bash
-docker-compose exec api pytest tests/test_e2e.py -v
-```
+要回放旧版审批流程，请在本机已有 `multi-agent-system-using-langgraph-worker:latest` 镜像和完整 Git 历史时执行 `python scripts/baseline.py`。它在断网容器内用预设模型响应运行原版代码，结果写入 `docs/baseline/step01.json`。
 
-## License
+## 许可
 
-MIT License.
+本项目基于 Akhilesh Malthi 的 [Multi-Agent System using LangGraph](https://github.com/AkhileshMalthi/multi-agent-system-using-langgraph) 开发，采用 [MIT 许可](LICENSE)。

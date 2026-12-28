@@ -9,5 +9,5 @@ services:
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
   worker:
-    # MemorySaver keeps approval checkpoints in the executing process.
+    # 本地串行执行任务，便于查看单次调查的日志。
     command: celery -A src.worker.celery_app worker --loglevel=info --pool=solo

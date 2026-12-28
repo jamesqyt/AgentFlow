@@ -7,10 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class ToolContext(BaseModel):
-    """ 
-    工具上下文：用来绑定仓库id和commit号，
-    每次调查只绑定一个快照，模型不能通过参数切换版本。
-    """
+    """每次调查只绑定一个仓库快照，模型不能通过参数切换版本。"""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
     repository_id: UUID
@@ -44,6 +41,14 @@ class ToolExecutionResult(BaseModel):
         return cls(tool_name=name, status=status, data=data, truncated=truncated)
 
     @classmethod
-    def failure(cls, name: str, code: str, message: str, retryable: bool = False):
-        return cls(tool_name=name, status="error", error_code=code,
-                   error_message=message, retryable=retryable)
+    def failure(
+        cls, name: str, code: str, message: str, retryable: bool = False, *, attempts: int = 1
+    ):
+        return cls(
+            tool_name=name,
+            status="error",
+            error_code=code,
+            error_message=message,
+            retryable=retryable,
+            attempts=attempts,
+        )

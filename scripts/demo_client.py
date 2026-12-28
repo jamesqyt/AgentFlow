@@ -1,100 +1,71 @@
-import requests
+"""通过本机 API 提交一次仓库调查，等待回答并打印可回查的来源。"""
+
+import argparse
 import time
-import json
-import sys
 
-BASE_URL = "http://localhost:8000/api/v1"
+import httpx
 
-def print_step(step, msg):
-    print(f"\n🚀 {step}: {msg}")
 
-def print_json(data):
-    print(json.dumps(data, indent=2))
+def show_summary(info: dict):
+    """HTTP 和直接调查共用输出。旧任务没有调查摘要时只展示原有回答和来源。"""
+    if reason := info.get("stop_reason"):
+        print("停止原因", reason)
+    for question in info.get("open_questions", []):
+        print("待确认", question)
+    for item in info.get("required_inputs", []):
+        print("请补充", item)
+    if usage := info.get("usage"):
+        tokens = usage["total_tokens"]
+        print(
+            f"模型调用 {usage['model_calls']} 次，工具申请 {usage['tool_requests']} 次，"
+            f"实际执行 {usage['tool_executions']} 次，含重试共尝试 {usage['tool_attempts']} 次，"
+            f"总 Token {tokens if tokens is not None else '未知'}，耗时 {usage['duration_ms']} ms"
+        )
+
 
 def main():
-    print("🔎 Starting Manual Verification Demo...")
-    
-    # 1. Health Check
-    print_step("Step 1", "Checking API Health...")
-    try:
-        pass 
-    except Exception as e:
-        print(f"❌ API might be down: {e}")
-        return
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repository_id", help="已导入仓库的 UUID")
+    parser.add_argument("commit_sha", help="已登记的完整 40 位提交 SHA")
+    parser.add_argument("prompt", help="关于该版本的问题")
+    parser.add_argument("--base-url", default="http://localhost:8000", help="API 服务地址")
+    args = parser.parse_args()
+    payload = {
+        "prompt": args.prompt,
+        "snapshot": {"repository_id": args.repository_id, "commit_sha": args.commit_sha},
+    }
 
-    # 2. Create Task
-    PROMPT = "Compare Redis and Memcached for caching. keep it brief."
-    print_step("Step 2", f"Creating Task with prompt: '{PROMPT}'")
-    
-    try:
-        resp = requests.post(f"{BASE_URL}/tasks", json={"prompt": PROMPT})
-        if resp.status_code != 202:
-            print(f"❌ Failed to create task: {resp.text}")
-            return
-            
-        task_data = resp.json()
-        task_id = task_data["task_id"]
-        print(f"✅ Task Created! ID: {task_id}")
-        print(f"   Initial Status: {task_data['status']}")
-    except Exception as e:
-        print(f"❌ Connection error: {e}")
-        return
+    with httpx.Client(base_url=args.base_url, timeout=15) as client:
+        created = client.post("/api/v1/tasks", json=payload).raise_for_status().json()
+        path = f"/api/v1/tasks/{created['task_id']}"
+        print(f"任务 {created['status']}，可随时查询 {client.base_url.join(path)}")
 
-    # 3. Poll for Approval
-    print_step("Step 3", "Waiting for Agent Research (Awaiting Approval)...")
-    
-    status = "PENDING"
-    for i in range(20):
-        time.sleep(2)
-        resp = requests.get(f"{BASE_URL}/tasks/{task_id}")
-        data = resp.json()
-        status = data["status"]
-        print(f"   Poll {i+1}: Task Status = {status}")
-        
-        if status == "AWAITING_APPROVAL":
-            print("✅ Task is ready for review!")
-            # Show what the agents did so far
-            logs = data.get("agent_logs", [])
-            print(f"   Agent Logs so far: {len(logs)} entries")
-            break
-        elif status == "FAILED":
-            print(f"❌ Task Failed: {data.get('result')}")
-            return
-            
-    if status != "AWAITING_APPROVAL":
-        print("❌ Timed out waiting for approval")
-        return
+        # 只轮询已创建的任务，退出脚本不会撤销后台调查。
+        status = created["status"]
+        while True:
+            time.sleep(2)
+            task = client.get(path).raise_for_status().json()
+            if task["status"] != status:
+                status = task["status"]
+                print(status)
+            if status not in ("PENDING", "RUNNING"):
+                break
 
-    # 4. Approve Task
-    print_step("Step 4", "Approving Task...")
-    resp = requests.post(f"{BASE_URL}/tasks/{task_id}/approve", json={"approved": True, "feedback": "Looks good, proceed!"})
-    if resp.status_code == 200:
-        print("✅ Task Approved & Resumed")
-    else:
-        print(f"❌ Approval failed: {resp.text}")
-        return
+        info = task.get("investigation") or {}
+        if status == "FAILED":
+            raise SystemExit(info.get("error") or "调查失败，请查看任务日志")
+        if status != "COMPLETED":
+            raise SystemExit(f"未知任务状态 {status}")
+        print(task["result"])
+        show_summary(info)
+        for source in info.get("sources", []):
+            print(f"{source['path']}:{source['start_line']}-{source['end_line']} {source['url']}")
 
-    # 5. Poll for Completion
-    print_step("Step 5", "Waiting for Final Output...")
-    
-    for i in range(20):
-        time.sleep(2)
-        resp = requests.get(f"{BASE_URL}/tasks/{task_id}")
-        data = resp.json()
-        status = data["status"]
-        print(f"   Poll {i+1}: Task Status = {status}")
-        
-        if status == "COMPLETED":
-            print("✅ Task Completed Successfully!")
-            print("-" * 50)
-            print("📜 FINAL RESULT:")
-            print("-" * 50)
-            print(data.get("result", "No result found"))
-            print("-" * 50)
-            break
-        elif status == "FAILED":
-            print(f"❌ Task Failed: {data.get('result')}")
-            return
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except httpx.HTTPStatusError as exc:
+        raise SystemExit(f"HTTP {exc.response.status_code} {exc.response.text}") from exc
+    except httpx.RequestError as exc:
+        raise SystemExit(f"API 请求失败，{exc}") from exc
