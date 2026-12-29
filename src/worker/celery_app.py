@@ -57,14 +57,27 @@ def execute_workflow(self, task_id: str) -> None:
     finish = update(Task).where(Task.id == key, Task.status == TaskStatus.RUNNING.value)
     try:
         context = ToolContext.model_validate(row.investigation["snapshot"])
-        log_agent_action(task_id, "ResearchAgent", "开始仓库调查")
+        log_agent_action(task_id, "Workflow", "开始仓库调查")
+        # AI 工作流的执行入口
         result = asyncio.run(run_workflow(row.prompt, context))
         # 不把模型消息、查询内容或工具返回的整段源码存入日志和 Celery 后端。
-        fields = ("tool", "call_id", "kind", "status", "attempts", "latency_ms", "error_code")
-        logs = [{k: step[k] for k in fields} for step in result["steps"]]
+        fields = (
+            "stage",
+            "tool",
+            "call_id",
+            "kind",
+            "status",
+            "attempts",
+            "latency_ms",
+            "error_code",
+        )
+        logs = [{k: step[k] for k in fields if k in step} for step in result["steps"]]
         # 需要用户补充材料也表示本次调查已结束，具体原因与执行状态分开保存。
         summary = ("sources", "open_questions", "required_inputs", "stop_reason", "usage")
         investigation = row.investigation | {field: result[field] for field in summary}
+        # 协作摘要仅含可公开的结论、理由和用量，旧报告没有此字段。
+        if "collaboration" in result:
+            investigation["collaboration"] = result["collaboration"]
         with get_sync_db() as db:
             db.execute(
                 finish.values(
@@ -87,8 +100,6 @@ def execute_workflow(self, task_id: str) -> None:
                     investigation={**(row.investigation or {}), "error": error},
                 )
             )
-        log_agent_action(task_id, "ResearchAgent", error, "failed")
+        log_agent_action(task_id, "Workflow", error, "failed")
         raise RuntimeError(error) from None
-    log_agent_action(
-        task_id, "ResearchAgent", f"调查结束，记录 {len(logs)} 条工具反馈", "completed"
-    )
+    log_agent_action(task_id, "Workflow", f"调查结束，记录 {len(logs)} 条工具反馈", "completed")

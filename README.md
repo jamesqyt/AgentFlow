@@ -1,6 +1,6 @@
 # AgentFlow · 只读代码仓库调查助手
 
-导入公开 GitHub 仓库，选定一次提交，然后提问。单个 Agent 可以查定义、追踪调用、阅读源码和检索项目文档。你可以打开回答附带的 GitHub 链接，在同一版本核对原文。
+导入公开 GitHub 仓库，选定一次提交，然后提问。调查 Agent 追踪调用、阅读源码和检索文档。初查后，模型独立判断是否交给复核 Agent 验证。若仍缺关键依据，调查 Agent 可以定向补查一轮。你可以打开回答附带的 GitHub 链接，在同一版本核对原文。
 
 例如，原版项目的 `search_general` 名称像一个网页搜索工具。要确认普通调用做了什么，可以顺着它对 `llm_research` 的调用读到模型请求。
 
@@ -13,6 +13,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
 - 在 `.env` 中配置 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。使用支持工具调用的 OpenAI 兼容模型。问题和工具读取的片段会发给该模型。
+- 可选的[联网搜索](src/mcp_server/README.md#公开网页搜索)默认关闭。设置 `ENABLE_WEB_SEARCH=true` 并配置 `TAVILY_API_KEY` 或 `SERPAPI_API_KEY` 后，模型可自主查询公开资料。搜索词会发给第三方，请勿在启用时提交私有代码、密钥或敏感日志。
 - 只查源码时可设 `RAG_AUTO_INDEX=false`。默认开启文档索引，需要按[文档检索说明](src/rag/README.md)配置 `EMBED_*` 和 `RERANK_*`。索引和检索可能把文档片段及查询发给外部服务并产生费用。
 - **从旧版升级时**，先在旧服务处理完排队、执行中和待审批的任务。旧审批依赖 Worker 进程内的检查点。升级后历史任务只读，无法恢复旧审批。
 
@@ -80,7 +81,9 @@ HTTP 202 响应包含 `task_id` 和 `status`。用 `GET /api/v1/tasks/{task_id}`
 
 任务自动结束，无需审批。`agent_logs` 记录工具执行摘要。若提交时收到 HTTP 404，请核对仓库 ID 和 SHA 是否对应同一份已登记的快照。服务日志可用 `docker compose logs --tail 100 worker repository-mcp` 查看。
 
-Step 06 的新任务还会返回 `investigation.stop_reason`、`open_questions`、`required_inputs` 和 `usage`。例如 `NEEDS_USER_INPUT` 表示调查已结束，仍需用户提供脱敏的运行信息。`BUDGET_EXHAUSTED` 表示已用完工具额度，需要结合回答和实际来源判断结论是否充分。详见[多轮调查说明](ARCHITECTURE.md#step-06-多轮调查)。
+查看 `investigation.stop_reason` 判断结论是否完整。`NEEDS_USER_INPUT` 表示调查已结束，仍需提供 `required_inputs` 列出的脱敏材料。`open_questions` 列出待确认事项。
+
+在 `investigation.collaboration` 中，`route` 说明为何直接返回或进入复核，`review` 记录复核意见，`follow_up` 表示是否补查。即使初查阶段出现 `BUDGET_EXHAUSTED`，后续复核仍可能解决问题。各阶段用量见 `collaboration.stages`，总用量见 `investigation.usage`。详见[多智能体协作](ARCHITECTURE.md#多智能体协作)。
 
 ## 开发与验证
 

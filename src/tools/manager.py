@@ -1,4 +1,4 @@
-"""把远程源码工具和本地搜索工具转换成 LangChain 能识别的描述。"""
+"""发现已授权的 MCP 工具，绑定仓库快照并整理模型反馈。"""
 
 import asyncio
 import json
@@ -7,7 +7,6 @@ from time import perf_counter
 import httpx
 from anyio import BrokenResourceError, ClosedResourceError, EndOfStream
 from langchain_core.messages import ToolMessage
-from langchain_core.utils.function_calling import convert_to_openai_tool
 from mcp import ClientSession
 from mcp.shared.exceptions import McpError
 
@@ -15,6 +14,7 @@ from src.tools.schemas import ToolContext, ToolExecutionResult
 
 # 远程工具即使通过发现接口返回，也必须在本地白名单内。
 ALLOWED = {"list_files", "read_file", "search_code", "find_definition", "find_references", "search_docs"}
+WEB_TOOLS = {"web_search"}
 LOCATION_FIELDS = ("path", "start_line", "end_line", "url")
 
 
@@ -27,6 +27,16 @@ def tool_message(call: dict, result: ToolExecutionResult) -> ToolMessage:
         feedback.update(code=result.error_code, message=result.error_message)
     elif result.status == "empty":
         feedback["message"] = "本次未命中"
+    elif data.get("source_type") == "untrusted_web":
+        # 网页只供当前模型参考，不能把外部链接当作固定提交的源码位置。
+        hits = data["results"]
+        fields = ("title", "url", "snippet")
+        if not isinstance(hits, list) or not all(
+            isinstance(hit, dict) and all(isinstance(hit.get(k), str) for k in fields)
+            for hit in hits
+        ):
+            raise ValueError("网页搜索结果格式错误")
+        feedback["results"] = [{k: hit[k] for k in fields} for hit in hits]
     elif result.tool_name == "search_docs":
         # 每次检索都从 D1 编号，用本条消息的 tool_call_id 区分不同轮次的同名引用。
         feedback["context"] = data.get("context", "")
@@ -62,12 +72,21 @@ def tool_message(call: dict, result: ToolExecutionResult) -> ToolMessage:
             for hit in data["matches"]
         ]
 
+    # 后续阶段按文件与实际行区间比对证据，不能接受缺失行号或倒置的区间。
+    for source in sources:
+        start, end = source["start_line"], source["end_line"]
+        if not isinstance(source["path"], str) or not source["path"].strip():
+            raise ValueError("原文缺少路径")
+        if type(start) is not int or type(end) is not int or not 1 <= start <= end:
+            raise ValueError("原文行号无效")
     if result.status == "partial":
         feedback.update(truncated=result.truncated, skipped=len(data.get("skipped", [])))
     # 目录和命中预览只负责定位。空文件、零命中的 partial 也没有可用正文。
     kind = "feedback"
     if feedback.get("content") or feedback.get("context", "").strip():
         kind = "source"
+    elif feedback.get("results"):
+        kind = "reference"
     elif feedback.get("matches") or feedback.get("files"):
         kind = "location"
     feedback["kind"] = kind
@@ -77,40 +96,49 @@ def tool_message(call: dict, result: ToolExecutionResult) -> ToolMessage:
         name=result.tool_name,
         tool_call_id=call["id"],
         status="error" if result.status == "error" else "success",
-        content=json.dumps(feedback, ensure_ascii=False, separators=(",", ":")),
-        artifact={
-            "args": args, "status": result.status, "sources": sources, "kind": kind,
-            "error_code": result.error_code, "error_message": result.error_message,
-            "attempts": result.attempts, "latency_ms": result.latency_ms,
+        content=json.dumps(feedback, ensure_ascii=False, separators=(",", ":")),    # 留给大模型的工具反馈
+        artifact={      # 留给程序使用的附加数据。
+            "args": args,
+            "status": result.status,
+            "sources": sources,
+            "kind": kind,
+            "error_code": result.error_code,
+            "error_message": result.error_message,
+            "attempts": result.attempts,
+            "latency_ms": result.latency_ms,
             "has_data": kind != "feedback",
         },
     )
 
 
 class ToolManager:
-    def __init__(self, session: ClientSession,
-                 context: ToolContext, *, allow_web: bool = False):
+    def __init__(self, session: ClientSession, context: ToolContext, *, allow_web: bool = False):
         self.session = session
         self.context = context  # 当前绑定的仓库版本
-        self.allow_web = allow_web
-        self.schemas = {}   # 当前允许使用的工具描述
+        self.allowed = ALLOWED | WEB_TOOLS if allow_web else ALLOWED
+        self.schemas = {}  # 提供给模型的工具描述
+        self.scopes = {}  # 仅由程序注入的参数
 
     async def discover(self) -> list[dict]:
         """返回可直接传给 llm.bind_tools() 的列表，隐藏由应用提供的仓库参数。"""
-        schemas = {}
+        context = self.context.model_dump(mode="json")
+        schemas, scopes = {}, {}
         cursor = None
         while True:
-            # 分页获取工具的方法，得到的是该页所有工具
             page = await self.session.list_tools(cursor=cursor)
             for tool in page.tools:
-                if tool.name not in ALLOWED:
+                if tool.name not in self.allowed:
                     continue
 
-                params = tool.model_copy(deep=True).inputSchema     # 深拷贝，防止修改源数据
-                for key in self.context.model_dump():
-                    # 删除一些必填参数字段，不让模型继续提供（隐藏仓库参数）
-                    params["properties"].pop(key, None)
-                    if key in params.get("required", []):   # 两个位置都删除
+                params = tool.model_copy(deep=True).inputSchema
+                # 隐藏前记住工具声明的上下文字段。仓库工具必须完整绑定，外部工具不能接收快照。
+                scope = {k: v for k, v in context.items() if k in params["properties"]}
+                if (tool.name in ALLOWED and scope != context) or (tool.name in WEB_TOOLS and scope):
+                    continue
+                scopes[tool.name] = scope
+                for key in scope:
+                    del params["properties"][key]
+                    if key in params.get("required", []):
                         params["required"].remove(key)
 
                 params["additionalProperties"] = False  # 禁止额外参数
@@ -123,28 +151,12 @@ class ToolManager:
             if not cursor:
                 break
 
-        if self.allow_web:
-            from src.agents.web_search import web_search
-            schemas["web_search"] = convert_to_openai_tool(web_search)["function"]
-
-        # 最终的工具描述
-        self.schemas = schemas
-        # 转化为OpenAI 风格的工具描述，符合模型条件
+        self.schemas, self.scopes = schemas, scopes
         return [{"type": "function", "function": schema} for schema in schemas.values()]
 
     async def _call(self, name: str, arguments: dict) -> ToolExecutionResult:
-        # 本地工具调用
-        if name == "web_search":
-            from src.agents.web_search import SearchError, web_search
-            try:
-                content = await web_search.ainvoke(arguments)   # 使用LangChain 异步调用接口
-            except SearchError as exc:
-                return ToolExecutionResult.failure(name, "WEB_SEARCH_FAILED", str(exc))
-            return ToolExecutionResult.from_data(name, json.loads(content))
-
-        # 远程工具调用
-        scope = self.context.model_dump(mode="json")    # 工具上下文变为json格式
-        response = await self.session.call_tool(name, arguments={**arguments, **scope})    # 这里会注入仓库ID和commit
+        scope = self.scopes[name]
+        response = await self.session.call_tool(name, arguments={**arguments, **scope})
         # 结构性验证
         if not response.structuredContent:
             return ToolExecutionResult.failure(name, "MCP_ERROR", "请检查工具参数或服务状态")
@@ -153,7 +165,13 @@ class ToolManager:
         # 检查工具名称与执行状态
         if result.tool_name != name or bool(response.isError) != (result.status == "error"):
             return ToolExecutionResult.failure(name, "INVALID_RESPONSE", "工具返回状态不匹配")
-        # 检查返回结果所属仓库版本
+        # 外部参考不能冒充带路径和行号的仓库证据。
+        if (
+            not scope
+            and result.status not in ("error", "empty")
+            and (result.data or {}).get("source_type") != "untrusted_web"
+        ):
+            return ToolExecutionResult.failure(name, "INVALID_RESPONSE", "缺少外部来源标记")
         if result.status != "error" and any(
             (result.data or {}).get(k) != v for k, v in scope.items()
         ):
@@ -185,6 +203,16 @@ class ToolManager:
                 labels = {"string": "字符串", "integer": "整数", "null": "null"}
                 hint = " 或 ".join(labels.get(t, t) for t in expected)
                 return ToolExecutionResult.failure(name, "INVALID_ARGUMENT", f"{key} 应为{hint}", attempts=0)
+            # 先按工具声明检查范围，让模型拿到可修正的提示，避免 MCP 只返回协议错误。
+            if isinstance(value, str):
+                size, low, high = len(value.strip()), field.get("minLength"), field.get("maxLength")
+            elif type(value) is int:
+                size, low, high = value, field.get("minimum"), field.get("maximum")
+            else:
+                continue
+            if (low is not None and size < low) or (high is not None and size > high):
+                hint = f"{key} 超出范围，请核对工具参数限制"
+                return ToolExecutionResult.failure(name, "INVALID_ARGUMENT", hint, attempts=0)
 
         # 允许执行两次
         for attempt in (1, 2):

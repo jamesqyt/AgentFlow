@@ -41,7 +41,8 @@ async def test_old_pending_task_is_never_claimed(db_session):
     investigate.assert_not_called()
 
 
-async def test_submit_run_and_read(async_client, snapshot, capsys):
+@pytest.mark.parametrize("with_review", [False, True])
+async def test_submit_run_and_read(async_client, snapshot, capsys, with_review):
     """替换消息传输与模型网络，保留真实的入队顺序、领取和结果落库。"""
     scope = snapshot.model_dump(mode="json")
     source = {"path": "README.md", "start_line": 2, "end_line": 5, "url": "test"}
@@ -61,6 +62,25 @@ async def test_submit_run_and_read(async_client, snapshot, capsys):
             "duration_ms": 520,
         },
     }
+    if with_review:
+        source.update(stage="follow_up", call_id="doc")
+        summary["usage"]["model_calls"] = 5
+        summary["collaboration"] = {
+            "route": {"decision": "REVIEW", "reason": "尚未核对启动条件"},
+            "initial_answer": "可能缺少依赖。",
+            "review": {
+                "verdict": "FOLLOW_UP",
+                "reason": "缺少文档依据",
+                "follow_up_question": "启动前需要哪些依赖？",
+            },
+            "follow_up": True,
+            "stages": {
+                "research": {"usage": {"model_calls": 1}},
+                "router": {"usage": {"model_calls": 1}},
+                "reviewer": {"usage": {"model_calls": 1}},
+                "follow_up": {"usage": {"model_calls": 2}, "stop_reason": "NEEDS_USER_INPUT"},
+            },
+        }
 
     async def investigate(prompt, context):
         assert prompt == "如何启动？本机为什么没启动成功？"
@@ -71,9 +91,11 @@ async def test_submit_run_and_read(async_client, snapshot, capsys):
         await asyncio.to_thread(execute_workflow.run, task_id)
         return {
             **summary,
+            "evidence": ["不持久化整段原文"],
             "answer": "运行启动脚本。",
             "steps": [
                 {
+                    **({"stage": "follow_up"} if with_review else {}),
                     "tool": "search_docs",
                     "call_id": "doc",
                     "status": "success",
@@ -111,6 +133,13 @@ async def test_submit_run_and_read(async_client, snapshot, capsys):
     output = capsys.readouterr().out
     assert "NEEDS_USER_INPUT" in output and "总 Token 未知" in output
     assert "本机启动失败的原因" in output and "脱敏的启动日志" in output
+    if with_review:
+        assert data["agent_logs"][0]["stage"] == "follow_up"
+        assert "路由 REVIEW 尚未核对启动条件" in output
+        assert "复核 FOLLOW_UP 缺少文档依据" in output
+        assert "已定向补查 启动前需要哪些依赖？" in output
+    else:
+        assert "stage" not in data["agent_logs"][0] and "路由" not in output
 
 
 async def test_no_automatic_replay_or_secret_leak(async_client, snapshot):

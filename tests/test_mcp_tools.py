@@ -11,6 +11,7 @@ import httpx
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import ChatOpenAI
+from mcp.shared.memory import create_connected_server_and_client_session
 
 from src.mcp_server.server import execute, mcp, search_docs
 from src.repository.git_provider import SourceNotFound
@@ -114,14 +115,60 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.error_code, "SCOPE_MISMATCH")
         self.assertIsNone(result.data)
 
-    async def test_local_web_is_opt_in(self):
+    async def test_web_reference_through_mcp(self):
+        from src.agents.research_agent import investigation_result
+
+        # 使用官方 SDK 跑通发现、远程调用和反馈转换，只替换搜索服务商的网络请求。
+        args = {"query": "Python pathlib", "max_results": 2}
+        hit = {"url": "https://example.org", "title": "pathlib", "snippet": "公开参考"}
+        async with create_connected_server_and_client_session(mcp) as session:
+            manager = ToolManager(session, self.context, allow_web=True)
+            self.assertEqual(len(await manager.discover()), 7)
+            params = manager.schemas["web_search"]["parameters"]
+            self.assertEqual(set(params["properties"]), set(args))
+            with (
+                patch.dict(os.environ, TAVILY_API_KEY="fake"),
+                patch("src.mcp_server.web_search._fetch", return_value=[hit]),
+                patch.object(session, "call_tool", wraps=session.call_tool) as send,
+            ):
+                result = await manager.execute("web_search", args)
+                send.assert_awaited_once_with("web_search", arguments=args)
+        self.assertEqual(result.status, "success")
+        msg = tool_message({"id": "w", "args": args}, result)
+        self.assertEqual(json.loads(msg.content)["results"], [hit])
+        self.assertEqual(msg.artifact["kind"], "reference")
+        record = investigation_result([msg], "research", 6)
+        self.assertEqual(record["usage"]["tool_executions"], 1)
+        self.assertEqual(record["sources"], [])
+        self.assertEqual(record["evidence"], [])
+
+    async def test_reject_web_overrides_and_invalid_results(self):
         manager = ToolManager(self.session, self.context, allow_web=True)
         await manager.discover()
-        with patch("src.agents.web_search._fetch", return_value=[{"url": "https://example.org"}]), \
-                patch.dict(os.environ, TAVILY_API_KEY="fake"):
-            result = await manager.execute("web_search", {"query": "Python"})
-        self.assertEqual(result.status, "success")
+        for extra in ({"commit_sha": SHA}, {"repository_id": "other"}, {"backend": "serpapi"},
+                      {"max_results": 11}, {"query": "   "}, {"query": "a" * 401}):
+            result = await manager.execute("web_search", {"query": "public", **extra})
+            self.assertEqual(result.error_code, "INVALID_ARGUMENT")
         self.session.call_tool.assert_not_called()
+        response = self.session.call_tool.return_value
+        response.isError = False
+        response.structuredContent = ToolExecutionResult.from_data(
+            "web_search", {"matches": [{"path": "fake.py"}]}
+        ).model_dump()
+        result = await manager.execute("web_search", {"query": "public"})
+        self.assertEqual(result.error_code, "INVALID_RESPONSE")
+
+    async def test_reject_inconsistent_scope_declarations(self):
+        # 错误 Schema 既不能绕开仓库版本校验，也不能让网页工具带走仓库参数。
+        page = self.session.list_tools.return_value
+        page.tools = [t.model_copy(deep=True) for t in page.tools]
+        tools = {t.name: t for t in page.tools}
+        del tools["read_file"].inputSchema["properties"]["commit_sha"]
+        tools["web_search"].inputSchema["properties"]["repository_id"] = {"type": "string"}
+        manager = ToolManager(self.session, self.context, allow_web=True)
+        await manager.discover()
+        self.assertNotIn("read_file", manager.schemas)
+        self.assertNotIn("web_search", manager.schemas)
 
     def test_partial(self):
         result = ToolExecutionResult.from_data("search_code", {"matches": [], "skipped": ["x.py"]})
@@ -168,7 +215,7 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(msg.artifact["sources"], [{"label": "D1", **location}])
 
     async def test_agent_correction(self):
-        from src.agents.workflow import run_workflow
+        from src.agents.workflow import run_research
 
         # 只替换模型响应和网络。真实 Agent 必须把错误传回下一轮，并沿用快照。
         def reply(message):
@@ -193,7 +240,7 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
             patch.object(ChatOpenAI, "_agenerate", side_effect=replies) as generate,
         ):
             client.return_value.__aenter__.return_value = self.session
-            result = await run_workflow("检查 x", self.context)
+            result = await run_research("检查 x", self.context)
         error = generate.call_args_list[1].args[0][-1]
         self.assertEqual((error.tool_call_id, error.status), ("bad", "error"))
         self.assertIn("path", error.content)
@@ -211,7 +258,7 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("commit_sha", actual)
 
     async def test_agent_stops_without_evidence(self):
-        from src.agents.workflow import run_workflow
+        from src.agents.workflow import run_research
 
         # 每轮换文件，避免重复拦截先于预算生效。收尾时模型即使继续请求也不能执行。
         model = ChatOpenAI(model="demo", api_key="unused")
@@ -230,10 +277,12 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(ToolManager, "execute", return_value=error) as dispatch,
             ):
                 client.return_value.__aenter__.return_value = self.session
-                result = await run_workflow("检查配置", self.context)
-                self.assertEqual(generate.await_count, limit + 1)
+                result = await run_research("检查配置", self.context)
+                # 权限和快照错误立即退出。只有耗尽工具额度时需要调用模型收尾。
+                self.assertEqual(generate.await_count, limit + int(code == "INVALID_ARGUMENT"))
                 self.assertEqual(dispatch.await_count, limit)
-                self.assertNotIn("tools", generate.call_args.kwargs)
+                if code == "INVALID_ARGUMENT":
+                    self.assertNotIn("tools", generate.call_args.kwargs)
                 self.assertIn("无法确认", result["answer"])
                 expected = "BUDGET_EXHAUSTED" if code == "INVALID_ARGUMENT" else code
                 self.assertEqual(result["stop_reason"], expected)

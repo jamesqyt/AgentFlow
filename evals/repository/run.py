@@ -1,4 +1,4 @@
-"""用真实模型运行 Step 06 的 A 组开发题，逐题保存可供人工核验的结果。"""
+"""用真实模型运行开发题，逐题保存单 Agent 初查或多 Agent 协作结果。"""
 
 import argparse
 import asyncio
@@ -11,13 +11,13 @@ from uuid import UUID
 
 from evals.repository.check import REV
 from src.agents.research_agent import TOOL_LIMIT
-from src.agents.workflow import run_workflow
+from src.agents.workflow import REVIEW_LIMIT, run_research, run_workflow
 from src.tools.manager import ALLOWED
 from src.tools.schemas import ToolContext
 
 DEV = Path(__file__).with_name("dev.jsonl")
-SOURCE_FIELDS = ("path", "start_line", "end_line", "url", "call_id", "label")
-STEP_FIELDS = ("tool", "call_id", "kind", "status", "attempts", "latency_ms", "error_code")
+SOURCE_FIELDS = ("stage", "path", "start_line", "end_line", "url", "call_id", "label")
+STEP_FIELDS = ("stage", "tool", "call_id", "kind", "status", "attempts", "latency_ms", "error_code")
 RESULT_FIELDS = {
     "COMPLETED": {
         "answer",
@@ -42,7 +42,11 @@ USAGE_FIELDS = (
 )
 
 
-def configuration(context: ToolContext, workers: int) -> dict:
+def configuration(context: ToolContext, workers: int, group: str = "A") -> dict:
+    if group not in ("A", "C"):
+        raise ValueError("请选择 A 组初查或 C 组协作")
+    # C 组最多复核、补查各一轮。三个工具循环各有一次收尾，另有一次独立路由。
+    tool_limit = TOOL_LIMIT + (2 * REVIEW_LIMIT if group == "C" else 0)
     model = (os.getenv("LLM_MODEL") or os.getenv("LLM_MODEL_NAME") or "").strip()
     if not model:
         raise ValueError("请先配置 LLM_MODEL 或 LLM_MODEL_NAME")
@@ -63,7 +67,7 @@ def configuration(context: ToolContext, workers: int) -> dict:
             str((endpoint.scheme, endpoint.hostname, endpoint.port, endpoint.path)).encode()
         )
     return {
-        "group": "A",
+        "group": group,
         "mode": "live",
         "split": "dev",
         "workers": workers,
@@ -74,8 +78,8 @@ def configuration(context: ToolContext, workers: int) -> dict:
         "rerank_model": os.getenv("RERANK_MODEL_NAME"),
         "min_vector_score": os.getenv("RAG_MIN_VECTOR_SCORE", "0.40"),
         "tools": sorted(ALLOWED),
-        "tool_limit": TOOL_LIMIT,
-        "model_limit": TOOL_LIMIT + 1,
+        "tool_limit": tool_limit,
+        "model_limit": tool_limit + (4 if group == "C" else 1),
         "revision": revision.hexdigest(),
     }
 
@@ -94,6 +98,11 @@ def read_progress(stream, config: dict, questions: dict) -> dict:
                 or key in statuses
                 or row["question"] != questions[key]
                 or not RESULT_FIELDS[status].issubset(row)
+                or (
+                    config["group"] == "C"
+                    and status == "COMPLETED"
+                    and not (isinstance(row.get("collaboration"), dict) and row["collaboration"])
+                )
             ):
                 raise ValueError
         except (KeyError, TypeError, ValueError):
@@ -104,15 +113,27 @@ def read_progress(stream, config: dict, questions: dict) -> dict:
     return statuses
 
 
-async def run(repository_id: UUID, output: Path, workers: int = 2) -> int:
+async def run(
+    repository_id: UUID,
+    output: Path,
+    workers: int = 2,
+    group: str = "A",
+    ids: list[str] | None = None,
+) -> int:
     if workers not in (1, 2, 3):
         raise ValueError("并发数必须为 1、2 或 3")
     context = ToolContext(repository_id=repository_id, commit_sha=REV)
-    config = configuration(context, workers)
+    config = configuration(context, workers, group)
+    workflow = run_research if group == "A" else run_workflow
     cases = [json.loads(line) for line in DEV.read_text(encoding="utf-8").splitlines()]
     questions = {case["id"]: case["question"] for case in cases}
     if len(cases) != 12 or len(questions) != 12 or not all(q.strip() for q in questions.values()):
         raise ValueError("开发集应有 12 道题，题号不能重复，问题不能为空")
+    if ids is not None:
+        if not ids or len(ids) != len(set(ids)) or not set(ids) <= questions.keys():
+            raise ValueError("请指定不重复的开发集题号")
+        config["ids"] = sorted(ids)
+        questions = {key: questions[key] for key in ids}
     if output.resolve().parent == DEV.resolve().parent:
         raise ValueError("请将结果写到题库目录之外")
 
@@ -131,7 +152,10 @@ async def run(repository_id: UUID, output: Path, workers: int = 2) -> int:
             try:
                 # 仅问题进入调查，不向模型提供题号、参考证据或评分规则。
                 async with limit:
-                    result = await run_workflow(question, context)
+                    # 两组评测都固定使用六个仓库工具，避免部署开关改变评测条件。
+                    result = await workflow(question, context, allow_web=False)
+                if group == "C":
+                    row["collaboration"] = result["collaboration"]
                 row.update(
                     status="COMPLETED",
                     answer=result["answer"],
@@ -146,18 +170,24 @@ async def run(repository_id: UUID, output: Path, workers: int = 2) -> int:
                 # 错误正文可能包含供应商请求或密钥，失败也留一行且不自动重跑。
                 while isinstance(exc, ExceptionGroup) and len(exc.exceptions) == 1:
                     exc = exc.exceptions[0]
-                row.update(status="FAILED", error_type=type(exc).__name__)
+                row = {
+                    "id": key,
+                    "question": question,
+                    "config": config,
+                    "status": "FAILED",
+                    "error_type": type(exc).__name__,
+                }
 
             # 写入和刷新之间没有 await，多个协程不会交错写同一行。
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
             stream.flush()
             statuses[key] = row["status"]
-            print(f"{len(statuses)}/12 {key} {row['status']}", flush=True)
+            print(f"{len(statuses)}/{len(questions)} {key} {row['status']}", flush=True)
 
-        async with asyncio.TaskGroup() as group:
+        async with asyncio.TaskGroup() as tasks:
             for key, question in questions.items():
                 if key not in statuses:
-                    group.create_task(investigate(key, question))
+                    tasks.create_task(investigate(key, question))
     return sum(status == "FAILED" for status in statuses.values())
 
 
@@ -168,11 +198,16 @@ if __name__ == "__main__":
         "--output", type=Path, required=True, help="逐题 JSONL 文件，相同配置可续跑"
     )
     parser.add_argument("--workers", type=int, choices=(1, 2, 3), default=2, help="并发调查数")
+    parser.add_argument("--group", choices=("A", "C"), default="A", help="A 组初查，C 组条件复核")
+    parser.add_argument("--ids", nargs="+", help="只运行指定开发题，默认全部 12 题")
+    args = parser.parse_args()
     try:
-        failed = asyncio.run(run(**vars(parser.parse_args())))
+        failed = asyncio.run(run(**vars(args)))
     except ValueError as error:
         parser.error(str(error))
     except OSError as error:
         parser.error(f"无法读写评测文件（{type(error).__name__}）")
-    print(f"开发集共 12 题，运行失败 {failed} 题。答案仍需逐条核验。")
+    print(
+        f"{args.group} 组共 {len(args.ids) if args.ids else 12} 题，运行失败 {failed} 题。答案仍需逐条核验。"
+    )
     raise SystemExit(int(failed > 0))

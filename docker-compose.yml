@@ -98,8 +98,10 @@ services:
     build: .
     command: python -m src.mcp_server.server
     expose: ["8001"]
-    # 只传入文档检索所需配置。只读数据库凭证由 mcp-init 写入专用卷。
+    # 只传入文档检索和公开搜索所需配置。只读数据库凭证由 mcp-init 写入专用卷。
     environment:
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      SERPAPI_API_KEY: ${SERPAPI_API_KEY:-}
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
       RAG_MIN_VECTOR_SCORE: ${RAG_MIN_VECTOR_SCORE:-0.40}
       EMBED_MODEL_NAME: ${EMBED_MODEL_NAME:-text-embedding-v4}

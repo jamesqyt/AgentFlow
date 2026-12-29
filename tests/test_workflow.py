@@ -12,7 +12,7 @@ from langchain_openai import ChatOpenAI
 from mcp.types import CallToolResult
 
 from src.agents.research_agent import TOOL_LIMIT
-from src.agents.workflow import run_workflow
+from src.agents.workflow import run_research, run_workflow
 from src.mcp_server.server import mcp
 from src.tools.manager import ToolManager
 from src.tools.schemas import ToolExecutionResult
@@ -51,7 +51,7 @@ def test_consecutive_worker_tasks_release_model_connections(snapshot, monkeypatc
         client.list_tools.return_value.tools = asyncio.run(mcp.list_tools())
         client.list_tools.return_value.nextCursor = None
         for _ in range(2):
-            asyncio.run(run_workflow("查询", snapshot))
+            asyncio.run(run_research("查询", snapshot))
             assert clients[-1].is_closed
     assert len(clients) == 2 and clients[0] is not clients[1]
 
@@ -142,7 +142,7 @@ async def test_investigation_evidence(snapshot, session, respond, scenario):
     with patch.object(
         ChatOpenAI, "_agenerate", side_effect=respond(*turns, answer=report, usage=usage)
     ) as model:
-        result = await run_workflow("search 联网了吗？", snapshot)
+        result = await run_research("search 联网了吗？", snapshot)
     shown = [json.loads(call.args[0][-1].content) for call in model.call_args_list[1:]]
     if scenario == "first_miss":
         assert shown[0]["status"] == "empty"
@@ -167,13 +167,44 @@ async def test_request_missing_user_info(snapshot, session, respond, answer):
         "stop_reason": "NEEDS_USER_INPUT",
     }
     with patch.object(ChatOpenAI, "_agenerate", side_effect=respond(answer=report)):
-        result = await run_workflow("昨天那次为什么失败？", snapshot)
+        result = await run_research("昨天那次为什么失败？", snapshot)
     session.call_tool.assert_not_called()
     assert result["stop_reason"] == "NEEDS_USER_INPUT"
     assert result["open_questions"] == report["open_questions"]
     assert result["required_inputs"] == report["required_inputs"]
     assert not result["sources"]
     assert "无法确认" in result["answer"]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_web_search_is_opt_in(snapshot, session, respond, monkeypatch, enabled):
+    monkeypatch.setenv("ENABLE_WEB_SEARCH", str(enabled))
+    args = {"query": "Python pathlib"}
+    hit = {"title": "pathlib", "url": "https://example.org", "snippet": "外部参考"}
+    web = ToolExecutionResult.from_data(
+        "web_search", {"source_type": "untrusted_web", "results": [hit]}
+    )
+    session.call_tool.side_effect = [
+        CallToolResult(content=[], structuredContent=web.model_dump()),
+        file_reply(snapshot, "a.py", "import pathlib"),
+    ]
+    replies = respond(
+        turn("web", "web_search", **args), turn("file", "read_file", path="a.py"),
+        answer={"answer": "导入了 pathlib。", "stop_reason": "ANSWER_READY"},
+    )
+    with patch.object(ChatOpenAI, "_agenerate", side_effect=replies) as model:
+        result = await run_research("使用了哪个库？", snapshot)
+    tools = {t["function"]["name"] for t in model.call_args_list[0].kwargs["tools"]}
+    assert ("web_search" in tools) is enabled
+    if not enabled:
+        session.call_tool.assert_not_called()
+        assert result["stop_reason"] == "ACCESS_DENIED"
+        return
+    assert session.call_tool.await_args_list[0].kwargs["arguments"] == args
+    message = model.call_args_list[1].args[0][-1]
+    assert json.loads(message.content)["results"] == [hit]
+    assert [step["kind"] for step in result["steps"]] == ["reference", "source"]
+    assert [s["path"] for s in result["sources"]] == ["a.py"]
 
 
 async def test_provider_reuses_message_id_and_only_reports_total(snapshot, session, respond):
@@ -190,7 +221,7 @@ async def test_provider_reuses_message_id_and_only_reports_total(snapshot, sessi
         msg.response_metadata["token_usage"] = {"total_tokens": 11}
     session.call_tool.return_value = file_reply(snapshot, "a.py", "x = 1")
     with patch.object(ChatOpenAI, "_agenerate", side_effect=replies):
-        result = await run_workflow("x 是多少？", snapshot)
+        result = await run_research("x 是多少？", snapshot)
     session.call_tool.assert_awaited_once()
     assert result["stop_reason"] == "ANSWER_READY"
     assert [s["path"] for s in result["sources"]] == ["a.py"]
@@ -206,7 +237,7 @@ async def test_invalid_model_report_cannot_force_a_stop_reason(snapshot, session
     session.call_tool.return_value = file_reply(snapshot, "a.py", "x = 1")
     turns = respond(turn("one", "read_file", path="a.py"), answer=answer)
     with patch.object(ChatOpenAI, "_agenerate", side_effect=turns):
-        result = await run_workflow("查询 x", snapshot)
+        result = await run_research("查询 x", snapshot)
     assert result["stop_reason"] == "INSUFFICIENT_EVIDENCE"
     assert result["usage"]["total_tokens"] is None
     assert result["answer"] in ("x", "调查未完成，暂时无法确认。")
@@ -223,7 +254,7 @@ async def test_duplicate_requests_stop_early(snapshot, session, respond, valid):
         turn("repeat", "read_file", **args),
     ]
     with patch.object(ChatOpenAI, "_agenerate", side_effect=respond(*turns)) as model:
-        result = await run_workflow("检查 x", snapshot)
+        result = await run_research("检查 x", snapshot)
     assert model.call_args_list[-2].kwargs.get("tools")
     assert not model.call_args.kwargs.get("tools")
     assert result["stop_reason"] == "REPEATED_ACTION"
@@ -251,7 +282,7 @@ async def test_paging_and_followup_read_are_new_actions(snapshot, session, respo
         file_reply(snapshot, "b.py", "    return 1", line=2, total=2),
     ]
     with patch.object(ChatOpenAI, "_agenerate", side_effect=respond(*turns, answer="f 返回 1")):
-        result = await run_workflow("f 返回什么？", snapshot)
+        result = await run_research("f 返回什么？", snapshot)
     assert result["answer"] == "f 返回 1"
     assert [s["start_line"] for s in result["sources"]] == [1, 2]
     assert [s["attempts"] for s in result["steps"]] == [2, 0, 1, 1, 1]
@@ -273,7 +304,7 @@ async def test_last_turn_uses_question_and_sources_without_tool_protocol(
     with patch.object(
         ChatOpenAI, "_agenerate", side_effect=respond(*turns, answer=report)
     ) as model:
-        result = await run_workflow("查询 x 的值", snapshot)
+        result = await run_research("查询 x 的值", snapshot)
     last = model.call_args.args[0]
     assert [m.type for m in last] == ["system", "human"]
     assert "查询 x 的值" in last[-1].text and "x = 12" in last[-1].text
@@ -285,6 +316,25 @@ async def test_last_turn_uses_question_and_sources_without_tool_protocol(
     assert len(result["steps"]) == TOOL_LIMIT
 
 
+async def test_last_web_result_is_visible_but_not_repository_evidence(snapshot, session, respond):
+    turns = [turn(str(i), "search_code", query=f"term-{i}") for i in range(TOOL_LIMIT - 2)]
+    web = ToolExecutionResult.from_data("web_search", {
+        "source_type": "untrusted_web",
+        "results": [{"url": "https://example.org", "title": "文档", "snippet": "公开摘要"}],
+    })
+    session.call_tool.side_effect = [
+        *[reply(snapshot, "search_code", matches=[]) for _ in turns],
+        file_reply(snapshot, "a.py", "import pathlib"),
+        CallToolResult(content=[], structuredContent=web.model_dump()),
+    ]
+    turns.extend([turn("r", "read_file", path="a.py"), turn("w", "web_search", query="pathlib")])
+    with patch.object(ChatOpenAI, "_agenerate", side_effect=respond(*turns)) as model:
+        result = await run_research("查询依赖", snapshot, allow_web=True)
+    last = model.call_args.args[0][-1].text
+    assert "reference" in last and "公开摘要" in last and "import pathlib" in last
+    assert [source["call_id"] for source in result["sources"]] == ["r"]
+
+
 async def test_parallel_overflow_preserves_error_details(snapshot, session, respond):
     # 框架为超额调用生成无 artifact 的反馈，命令行仍要能显示失败原因。
     calls = [{"id": str(i), "name": "list_files", "args": {}} for i in range(TOOL_LIMIT + 1)]
@@ -292,7 +342,7 @@ async def test_parallel_overflow_preserves_error_details(snapshot, session, resp
         snapshot, "list_files", files=[], total=0, next_offset=None
     )
     with patch.object(ChatOpenAI, "_agenerate", side_effect=respond(calls)):
-        result = await run_workflow("列出文件", snapshot)
+        result = await run_research("列出文件", snapshot)
     assert result["stop_reason"] == "BUDGET_EXHAUSTED"
     assert result["usage"]["tool_requests"] == len(calls)
     assert result["usage"]["tool_executions"] == 1
@@ -312,7 +362,7 @@ async def test_parallel_calls_cannot_bypass_denial(snapshot, session, respond, s
         patch.object(ChatOpenAI, "_agenerate", side_effect=respond(calls)),
         patch.object(ToolManager, "execute", return_value=denied) as dispatch,
     ):
-        result = await run_workflow("检查文件", snapshot)
+        result = await run_research("检查文件", snapshot)
     if second_id == "second":
         dispatch.assert_awaited_once_with("read_file", {"path": "restricted"})
         assert [step["error_code"] for step in result["steps"]] == ["ACCESS_DENIED", "NOT_EXECUTED"]
@@ -355,7 +405,7 @@ async def test_locations_and_blank_text_are_not_implementation(snapshot, session
     ).model_dump()
     calls = [{"name": tool, "id": "first", "args": args}]
     with patch.object(ChatOpenAI, "_agenerate", side_effect=respond(calls)):
-        result = await run_workflow("add 在哪里，做了什么？", snapshot)
+        result = await run_research("add 在哪里，做了什么？", snapshot)
     assert not result["sources"]
     assert "没有依据的肯定结论" not in result["answer"]
     if tool != "read_file":
@@ -365,11 +415,21 @@ async def test_locations_and_blank_text_are_not_implementation(snapshot, session
         assert result["steps"][0]["kind"] == "feedback"
 
 
-@pytest.mark.parametrize("malformed", ["envelope", "content", "missing_sources"])
+@pytest.mark.parametrize("malformed", ["envelope", "content", "missing_sources", "bad_range"])
 async def test_bad_response_is_not_a_parameter_error(snapshot, session, respond, malformed):
     name = "search_docs" if malformed == "missing_sources" else "read_file"
     args = {"query": "启动"} if name == "search_docs" else {"path": "a.py"}
     data = {**snapshot.model_dump(mode="json"), "context": "PRIVATE", "matches": [{}]}
+    if malformed == "bad_range":
+        data.update(
+            path="a.py",
+            start_line=1,
+            end_line=None,
+            total_lines=1,
+            next_line=None,
+            url="test",
+            content="PRIVATE",
+        )
     reply = session.call_tool.return_value
     reply.isError = False
     reply.structuredContent = (
@@ -383,7 +443,7 @@ async def test_bad_response_is_not_a_parameter_error(snapshot, session, respond,
     )
     calls = [{"name": name, "id": "first", "args": args}]
     with patch.object(ChatOpenAI, "_agenerate", side_effect=respond(calls)):
-        result = await run_workflow("检查配置", snapshot)
+        result = await run_research("检查配置", snapshot)
     assert result["steps"][0]["error_code"] == "INVALID_RESPONSE"
     assert result["steps"][0]["attempts"] == 1
     assert "PRIVATE" not in json.dumps(result)
@@ -395,4 +455,397 @@ async def test_session_closed_on_model_error(snapshot, session, respond):
         patch.object(ChatOpenAI, "_agenerate", side_effect=TimeoutError),
         pytest.raises(TimeoutError),
     ):
-        await run_workflow("检查配置", snapshot)
+        await run_research("检查配置", snapshot)
+
+
+@pytest.mark.parametrize("decision", ["DIRECT", "REVIEW", "unknown", "invalid", "timeout"])
+async def test_independent_router(snapshot, session, respond, decision):
+    """路由只判断是否复核。判断失败仍可复核，已有原文足够时无需再次读文件。"""
+    question = "这个接口返回什么？"
+    draft = {"answer": "只返回固定状态。", "stop_reason": "ANSWER_READY"}
+    session.call_tool.side_effect = [
+        reply(snapshot, "list_files", files=["irrelevant.py"], total=1, next_offset=None),
+        file_reply(snapshot, "api.py", "return 'healthy'"),
+    ]
+    replies = respond(turn("ls", "list_files"), turn("r", "read_file", path="api.py"), answer=draft)
+    if decision == "timeout":
+        replies.append(TimeoutError("PRIVATE"))
+    else:
+        route = {
+            "decision": decision,
+            "scope": "LOCAL",
+            "reason": "仅路由可见的理由",
+            "extra": "PRIVATE",
+        }
+        replies += respond(answer=route if decision != "invalid" else "{")
+    if decision != "DIRECT":
+        replies += respond(
+            answer={"verdict": "ACCEPT", "reason": "已有代码直接支持。", "extra": "PRIVATE"}
+        )
+
+    with patch.object(ChatOpenAI, "_agenerate", side_effect=replies) as model:
+        result = await run_workflow(question, snapshot)
+    info = result["collaboration"]
+    assert info["route"]["decision"] == ("DIRECT" if decision == "DIRECT" else "REVIEW")
+    assert result["answer"] == draft["answer"]
+    assert result["usage"]["model_calls"] == len(replies)
+    assert session.call_tool.await_count == 2
+    assert "PRIVATE" not in json.dumps(result)
+    assert "healthy" not in json.dumps(result)
+    assert not model.call_args_list[3].kwargs.get("tools")
+    if decision != "DIRECT":
+        assert info["review"]["verdict"] == "ACCEPT"
+        assert model.call_args.kwargs.get("tools")
+    for call in model.call_args_list[3:]:
+        messages = call.args[0]
+        assert [m.type for m in messages] == ["system", "human"]
+        body = messages[-1].text
+        assert question in body and draft["answer"] in body
+        assert "healthy" in body and "api.py" in body
+        assert "irrelevant.py" not in body and "仅路由可见的理由" not in body
+
+
+def code_hit(snapshot, path, line):
+    location = {
+        "path": path,
+        "start_line": line,
+        "end_line": line,
+        "kind": "text",
+        "url": f"test/{path}#L{line}",
+        "preview": "PRIVATE-PREVIEW",
+    }
+    return reply(snapshot, "search_code", matches=[location])
+
+
+@pytest.mark.parametrize("case", ["covered", "unread", "flow"])
+async def test_direct_requires_local_evidence(snapshot, session, respond, case):
+    """已读内部函数后，搜索到的未读入口只作为线索，不能拿来证明调用关系。"""
+    path, line = ("entry.py", 17) if case == "unread" else ("pipeline.py", 1)
+    observations = [file_reply(snapshot, "pipeline.py", "notify()"), code_hit(snapshot, path, line)]
+    scope = "FLOW" if case == "flow" else "LOCAL"
+    route = {"decision": "DIRECT", "scope": scope, "reason": "已确认。"}
+    draft = {"answer": "会调用通知函数。", "stop_reason": "ANSWER_READY"}
+    review = {"verdict": "REVISE", "reason": "入口跳过通知。", "answer": "不会发出通知。"}
+    replies = respond(
+        turn("r", "read_file", path="pipeline.py"),
+        turn("s", "search_code", query="PRIVATE-QUERY"),
+        answer=draft,
+    ) + respond(answer=route)
+    if case != "covered":
+        replies += respond(turn("v", "read_file", path="entry.py", start_line=17), answer=review)
+        observations.append(file_reply(snapshot, "entry.py", "return", line=17, total=17))
+    session.call_tool.side_effect = observations
+    with patch.object(ChatOpenAI, "_agenerate", side_effect=replies) as model:
+        question = "pipeline.py 调用什么？" if case == "covered" else "取消后是否发出通知？"
+        result = await run_workflow(question, snapshot)
+    decision = result["collaboration"]["route"]["decision"]
+    assert decision == ("DIRECT" if case == "covered" else "REVIEW")
+    assert all(s["call_id"] != "s" for s in result["sources"])
+    if case != "covered":
+        assert result["answer"] == review["answer"]
+        assert result["collaboration"]["review"]["verdict"] == "REVISE"
+        assert result["sources"][-1]["stage"] == "reviewer"
+    if case == "unread":
+        body = model.call_args_list[4].args[0][-1].text
+        assert "entry.py:17" in body and "PRIVATE" not in body
+
+
+async def test_accept_location_covered_by_original_source(snapshot, session, respond):
+    """初查已读到的调用点可以复核确认，无须再读一次相同区间。"""
+    session.call_tool.side_effect = [
+        file_reply(snapshot, "api.py", "if approved: resume()"),
+        code_hit(snapshot, "api.py", 1),
+    ]
+    draft = {"answer": "只有通过时才恢复。", "stop_reason": "ANSWER_READY"}
+    route = {"decision": "REVIEW", "scope": "FLOW", "reason": "核对是否会恢复。"}
+    replies = (
+        respond(turn("r", "read_file", path="api.py"), answer=draft)
+        + respond(answer=route)
+        + respond(
+            turn("v", "search_code", query="resume"),
+            answer={"verdict": "ACCEPT", "reason": "初查已读到调用条件。"},
+        )
+    )
+    with patch.object(ChatOpenAI, "_agenerate", side_effect=replies):
+        result = await run_workflow("拒绝会恢复吗？", snapshot)
+    assert result["answer"] == draft["answer"]
+    assert not result["collaboration"]["follow_up"]
+    assert [s["call_id"] for s in result["sources"]] == ["r"]
+
+
+@pytest.mark.parametrize(
+    ("attempt", "verdict", "resolved"),
+    [
+        ("empty", "REVISE", False),
+        ("empty", "ACCEPT", False),
+        ("empty_with_gap", "REVISE", False),
+        ("location", "ACCEPT", False),
+        ("duplicate", "REVISE", True),
+        ("skipped", "ACCEPT", True),
+    ],
+)
+async def test_unconfirmed_review_requires_follow_up(
+    snapshot, session, respond, attempt, verdict, resolved
+):
+    """复核主动查证却没读到新材料时，只能由补查获得的新原文改变结论。"""
+    original = file_reply(snapshot, "task.py", "state = 'done'")
+    observations = [original]
+    checks = [turn("v", "search_code", query="cost")]
+    if attempt == "duplicate":
+        checks = [turn("v", "read_file", path="task.py")]
+        observations.append(original)
+    elif attempt == "skipped":
+        checks = []
+    elif attempt == "location":
+        observations.append(code_hit(snapshot, "report.py", 1))
+    else:
+        observations.append(reply(snapshot, "search_code", matches=[]))
+    draft = {"answer": "只能看到完成状态。", "stop_reason": "ANSWER_READY"}
+    route = {"decision": "REVIEW", "scope": "LOCAL", "reason": "需要检查报告内容。"}
+    if attempt == "skipped":
+        # 即使路由决定和待核实项相互矛盾，也要把未解决的问题交给复核。
+        route.update(decision="DIRECT", check="报告定义中有哪些字段？")
+    review = {
+        "verdict": verdict,
+        "reason": "UNVERIFIED 未命中。",
+        "answer": "UNVERIFIED 全仓无费用记录。",
+    }
+    if attempt == "empty_with_gap":
+        # 带缺口的改写也不能在补查无果时回填到最终答案。
+        review["open_questions"] = ["核对报告内容。"]
+    final = {"answer": "报告包含费用字段。", "stop_reason": "ANSWER_READY"}
+    replies = (
+        respond(turn("r", "read_file", path="task.py"), answer=draft)
+        + respond(answer=route)
+        + respond(*checks, answer=review)
+        + respond(turn("f", "read_file", path="report.py" if resolved else "task.py"), answer=final)
+    )
+    observations.append(file_reply(snapshot, "report.py", "cost = 42") if resolved else original)
+    session.call_tool.side_effect = observations
+    with patch.object(ChatOpenAI, "_agenerate", side_effect=replies) as model:
+        result = await run_workflow("有费用记录吗？", snapshot)
+    info = result["collaboration"]
+    assert info["review"]["verdict"] == "FOLLOW_UP" and info["follow_up"]
+    assert "UNVERIFIED" not in json.dumps(result)
+    assert "UNVERIFIED" not in model.call_args_list[-2].args[0][-1].text
+    if attempt == "skipped":
+        materials = model.call_args_list[3].args[0][-1].text
+        assert route["check"] in materials and route["reason"] not in materials
+        assert info["review"]["follow_up_question"] == route["check"]
+    if resolved:
+        assert result["answer"] == final["answer"]
+    else:
+        assert result["answer"] != final["answer"]
+        assert result["stop_reason"] == "INSUFFICIENT_EVIDENCE"
+        assert info["review"]["follow_up_question"] in result["open_questions"]
+        if attempt == "empty_with_gap":
+            assert review["open_questions"][0] in result["open_questions"]
+
+
+@pytest.mark.parametrize("verdict", ["REVISE", "NEED_INPUT", "invalid"])
+async def test_review_replaces_overconfident_answer(snapshot, session, respond, verdict):
+    # 仅凭初查读到的代码就能判断原结论过强。缺少现场材料时要同步更新最终答案。
+    session.call_tool.return_value = file_reply(snapshot, "state.py", "store = MemorySaver()")
+    draft = {"answer": "已确定故障由重启引起。", "stop_reason": "ANSWER_READY"}
+    review = {"verdict": "REVISE", "reason": "缺少现场日志。"}
+    if verdict == "invalid":
+        # 复核要求改写却没有给出答案，不能丢弃初查已明确的现场材料需求。
+        draft.update(stop_reason="NEEDS_USER_INPUT", required_inputs=["脱敏日志"])
+    else:
+        review.update(verdict=verdict, answer="只能确认使用内存存储。")
+    if verdict == "NEED_INPUT":
+        review["required_inputs"] = ["请提供脱敏进程标识。"]
+    replies = (
+        respond(turn("read", "read_file", path="state.py"), answer=draft)
+        + respond(answer={"decision": "REVIEW", "reason": "需要核实归因。"})
+        + respond(answer=review)
+    )
+    with patch.object(ChatOpenAI, "_agenerate", side_effect=replies):
+        result = await run_workflow("能确定根因吗？", snapshot)
+    info = result["collaboration"]
+    assert info["initial_answer"] == draft["answer"]
+    assert not info["follow_up"]
+    if verdict == "invalid":
+        assert result["stop_reason"] == "NEEDS_USER_INPUT"
+        assert result["required_inputs"] == draft["required_inputs"]
+        assert result["answer"] != draft["answer"]
+    else:
+        assert result["answer"] == review["answer"]
+        assert result["required_inputs"] == review.get("required_inputs", [])
+        assert info["review"]["verdict"] == verdict
+        if verdict == "NEED_INPUT":
+            assert result["stop_reason"] == "NEEDS_USER_INPUT"
+
+
+@pytest.mark.parametrize(
+    "case", ["resolved", "duplicate", "needs_input", "bad_json", "open_gap", "partial"]
+)
+async def test_one_targeted_follow_up(snapshot, session, respond, case):
+    """三阶段均用完额度。不同阶段允许相同调用 ID，但重复读同一区间不能算新依据。"""
+    usage = {"input_tokens": 9, "output_tokens": 2, "total_tokens": 11}
+    question = "是否会清理工作区？"
+    gap = "核对拒绝时的执行入口"
+    draft = {"answer": "存在清理函数。", "stop_reason": "ANSWER_READY"}
+    review = {
+        "verdict": "FOLLOW_UP",
+        "reason": "缺少拒绝分支。",
+        "follow_up_question": gap,
+    }
+    if case in ("open_gap", "bad_json"):
+        # 即使复核者给了局部修正，也不能漏掉它明确要求核实的仓库问题。
+        review = {
+            "verdict": "REVISE",
+            "reason": "还不能确认入口。",
+            "answer": "只能确认存在清理函数。",
+            "open_questions": [gap],
+        }
+    final = {"answer": "拒绝时跳过清理。", "stop_reason": "ANSWER_READY"}
+    if case == "needs_input":
+        final.update(stop_reason="NEEDS_USER_INPUT", required_inputs=["脱敏审批记录"])
+    if case == "partial":
+        draft["open_questions"] = [gap, "还需要检查清理方式。"]
+        final = {
+            "answer": "已核实拒绝入口，仅能确认这里没有直接清理。",
+            "open_questions": ["后台失败处理是否另有清理逻辑？"],
+            "stop_reason": "INSUFFICIENT_EVIDENCE",
+        }
+    # 损坏的回答带有新原文，另两种失败场景只读到原来的区间。
+    path = "cleanup.py" if case in ("duplicate", "needs_input") else "api.py"
+    replies = []
+    observations = []
+    stages = [
+        ("cleanup.py", 6, draft),
+        ("dispatch.py", 2, review),
+        (path, 2, "{" if case == "bad_json" else final),
+    ]
+    contents = {"cleanup.py": "delete_workspace()", "dispatch.py": "resume()", "api.py": "fail()"}
+    for index, (path, limit, answer) in enumerate(stages):
+        turns = [turn(str(i), "search_code", query=f"lookup-{i}") for i in range(limit - 1)]
+        observations.extend(reply(snapshot, "search_code", matches=[]) for _ in turns)
+        turns.append(turn("read", "read_file", path=path))
+        observations.append(file_reply(snapshot, path, contents[path]))
+        replies += respond(*turns, answer=answer, usage=usage)
+        if index == 0:
+            replies += respond(answer={"decision": "REVIEW", "reason": "需核实。"}, usage=usage)
+    session.call_tool.side_effect = observations
+    with patch.object(ChatOpenAI, "_agenerate", side_effect=replies) as model:
+        result = await run_workflow(question, snapshot)
+    # 收尾时即使撤掉工具，原始任务、补查目标和继承证据也不能丢。
+    last = model.call_args.args[0][-1].text
+    assert all(item in last for item in (question, gap, "delete_workspace()", "resume()"))
+    assert "lookup-" not in last
+    assert session.call_tool.await_count == 10
+    assert model.await_count == result["usage"]["model_calls"] == 14
+    assert result["usage"]["total_tokens"] == 14 * usage["total_tokens"]
+    info = result["collaboration"]
+    assert info["follow_up"] and info["review"]["follow_up_question"] == gap
+    assert info["stages"]["research"]["stop_reason"] == "BUDGET_EXHAUSTED"
+    assert [s["stage"] for s in result["steps"] if s["call_id"] == "read"] == [
+        "research",
+        "reviewer",
+        "follow_up",
+    ]
+    if case in ("resolved", "open_gap", "partial"):
+        assert result["answer"] == final["answer"]
+        assert result["open_questions"] == final.get("open_questions", [])
+        assert result["stop_reason"] == final["stop_reason"]
+        assert [s["stage"] for s in result["sources"]] == ["research", "reviewer", "follow_up"]
+    else:
+        assert result["answer"] != final["answer"]
+        assert gap in result["open_questions"]
+        if case == "bad_json":
+            assert review["answer"] in result["answer"]
+        if case == "needs_input":
+            assert result["stop_reason"] == "NEEDS_USER_INPUT"
+            assert result["required_inputs"] == final["required_inputs"]
+        else:
+            assert result["stop_reason"] == "INSUFFICIENT_EVIDENCE"
+
+
+@pytest.mark.parametrize(
+    "final",
+    [
+        {"required_inputs": ["脱敏日志"]},
+        {"answer": "  ", "open_questions": ["是否另有写入点？"]},
+        {"answer": None, "required_inputs": ["脱敏日志"], "open_questions": ["日志字段？"]},
+        {"answer": "仅凭完成状态无法确定用量。", "required_inputs": ["脱敏日志"]},
+    ],
+)
+async def test_follow_up_requires_answer_to_replace_review(snapshot, session, respond, final):
+    """补查已读到新原文，仍须区分有效回答和仅有缺口的反馈。"""
+    gap = "是否写入用量？"
+    draft = {"answer": "完成后一定可见用量。", "stop_reason": "ANSWER_READY"}
+    review = {
+        "verdict": "REVISE",
+        "reason": "只看到状态字段。",
+        "answer": "目前只能确认任务已完成。",
+        "open_questions": [gap],
+    }
+    session.call_tool.side_effect = [
+        file_reply(snapshot, "task.py", "state = 'done'"),
+        file_reply(snapshot, "worker.py", "save(state)"),
+    ]
+    replies = (
+        respond(turn("r", "read_file", path="task.py"), answer=draft)
+        + respond(answer={"decision": "REVIEW", "reason": "需核实写入点。"})
+        + respond(answer=review)
+        + respond(turn("f", "read_file", path="worker.py"), answer=final)
+    )
+    with patch.object(ChatOpenAI, "_agenerate", side_effect=replies):
+        result = await run_workflow("任务完成能知道用量吗？", snapshot)
+    assert result["sources"][-1]["stage"] == "follow_up"
+    assert result["required_inputs"] == final.get("required_inputs", [])
+    assert result["stop_reason"] == (
+        "NEEDS_USER_INPUT" if result["required_inputs"] else "INSUFFICIENT_EVIDENCE"
+    )
+    if (final.get("answer") or "").strip():
+        assert result["answer"] == final["answer"]
+        assert not result["open_questions"]
+    else:
+        assert review["answer"] in result["answer"]
+        assert draft["answer"] not in result["answer"]
+        assert result["open_questions"] == [gap, *final.get("open_questions", [])]
+
+
+@pytest.mark.parametrize("stage", ["research", "reviewer", "follow_up"])
+async def test_denial_stops_collaboration(snapshot, session, respond, stage):
+    """任何阶段硬停后都不再请求模型，且不能通过初稿、路由或复核意见暴露内容。"""
+    error = "SCOPE_MISMATCH" if stage == "reviewer" else "ACCESS_DENIED"
+    denied = ToolExecutionResult.failure("read_file", error, "调查已停止")
+    replies = []
+    observations = []
+    verdict = {
+        "verdict": "FOLLOW_UP",
+        "reason": "PRIVATE-REVIEW",
+        "follow_up_question": "PRIVATE-GAP",
+    }
+    if stage != "research":
+        draft = {"answer": "PRIVATE-DRAFT", "stop_reason": "ANSWER_READY"}
+        replies += respond(turn("docs", "search_docs", query="入口"), answer=draft)
+        replies += respond(answer={"decision": "REVIEW", "reason": "PRIVATE-ROUTE"})
+        location = {"path": "README.md", "start_line": 3, "end_line": 5, "url": "test"}
+        observations.append(
+            reply(
+                snapshot,
+                "search_docs",
+                context="[D1] 入口说明",
+                matches=[{"label": "D1", "selected_ranges": [location]}],
+            )
+        )
+    if stage == "follow_up":
+        replies += respond(answer=verdict)
+    replies += respond(turn("read", "read_file", path="denied.py"), answer=verdict)
+    observations.append(
+        CallToolResult(isError=True, content=[], structuredContent=denied.model_dump())
+    )
+    session.call_tool.side_effect = observations
+    with patch.object(ChatOpenAI, "_agenerate", side_effect=replies) as model:
+        result = await run_workflow("读取文件", snapshot)
+    assert session.call_tool.await_count == len(observations)
+    assert model.await_count == result["usage"]["model_calls"] == len(replies) - 1
+    assert result["stop_reason"] == error
+    assert "PRIVATE" not in json.dumps(result)
+    if stage == "research":
+        assert not result["collaboration"].get("route")
+    else:
+        assert "入口说明" in model.call_args_list[3].args[0][-1].text

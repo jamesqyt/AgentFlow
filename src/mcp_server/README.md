@@ -1,4 +1,4 @@
-# 只读仓库 MCP 服务 · 源码与项目文档
+# 只读仓库 MCP 服务 · 源码、项目文档与公开搜索
 
 在项目根目录执行 `docker compose up -d --build`。API 建表后，一次性容器 mcp-init 初始化本地 PostgreSQL 专用角色 agentflow_mcp_reader 和凭证卷。mcp-init 正常退出的状态为 Exited (0)。服务使用项目默认的 db:5432/agent_db。如果改用外部数据库，请先调整读者连接和角色初始化方式。
 
@@ -53,12 +53,25 @@ async def investigate(repository_id, commit_sha):
 
 - 一次调查共用一个 MCP 会话，退出 `async with` 时释放连接。
 - ToolExecutionResult 的 status 区分 success、empty、partial、error。partial 时优先检查 truncated、data.skipped 与 data.next_line。error 时根据 error_code 修正请求，临时调用失败最多尝试两次。连接建立和工具发现异常由调用方处理。
-- 仓库调查只开放六个只读工具。单独查询公开网页请参阅 [web_search 示例](../../evals/repository/README.md#外部搜索边界)。
-- 客户端隐藏并注入 repository_id 和 commit_sha。服务端按登记记录核对组合。服务凭证代表本地受信应用，可读取所有已登记的公开仓库，没有按用户隔离。
+- 六个仓库工具由客户端隐藏并注入 repository_id 和 commit_sha。服务端按登记记录核对组合。服务凭证代表本地受信应用，可读取所有已登记的公开仓库，没有按用户隔离。
+
+## 公开网页搜索
+
+同一 MCP 服务注册 `web_search(query, max_results=5)`，只接收公开查询和 1–10 条的结果上限。配置 `TAVILY_API_KEY` 或 `SERPAPI_API_KEY` 后，MCP 服务优先使用 Tavily，未配置、出错或无命中时尝试 SerpAPI。服务端保留提供商及降级摘要，模型收到标题、网址和摘要。
+
+默认调查只向模型开放六个仓库工具。在 `.env` 中设置 `ENABLE_WEB_SEARCH=true` 后，Worker 允许模型自主使用网页搜索。修改配置后运行 `docker compose up -d worker repository-mcp`。开关控制调查工作流的工具列表，已认证的独立 MCP 客户端可以直接调用该工具。查询会发给第三方，请仅使用公开信息。
+
+也可只对一次演示开启联网。先配置搜索密钥并更新 MCP 容器，再使用上面定义的示例快照。
+
+```powershell
+docker compose exec -e ENABLE_WEB_SEARCH=true worker python -m scripts.demo_mcp_client $repoId $sha --ask "查阅 LangGraph 官方公开文档，再读取仓库源码，解释本项目 MemorySaver 在重启后能否保留检查点。"
+```
+
+在独立的 Python 客户端中，使用 `ToolManager(session, context, allow_web=True)` 并调用 `await manager.discover()` 后，可执行 `await manager.execute("web_search", {"query": "Python pathlib", "max_results": 2})`。网页命中标记为 `reference`，不计入仓库证据。未命中返回 `empty`，服务均无法调用时返回 `WEB_SEARCH_FAILED`。
 
 ## 其他 MCP 客户端
 
-受信客户端可从同一 Compose 网络使用 Streamable HTTP 连接 `http://repository-mcp:8001/mcp`。在 Authorization 请求头使用 Bearer 凭证，从受保护卷的 /run/agentflow/token 读取，不要打印或写入仓库。直接使用 SDK 时需在工具参数中显式提供 repository_id 和 commit_sha。客户端优先读取 structuredContent，也能读取相同内容的 JSON 文本。不要将服务直接暴露到公网。
+受信客户端可从同一 Compose 网络使用 Streamable HTTP 连接 `http://repository-mcp:8001/mcp`。在 Authorization 请求头使用 Bearer 凭证，从受保护卷的 /run/agentflow/token 读取，不要打印或写入仓库。直接使用 SDK 调用仓库工具时需显式提供 repository_id 和 commit_sha，网页搜索不传这两个参数。客户端优先读取 structuredContent，也能读取相同内容的 JSON 文本。不要将服务直接暴露到公网。
 
 ## Docker 测试
 

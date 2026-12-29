@@ -14,7 +14,7 @@
 - 调试只用 dev.jsonl。冻结模型、工具权限、总预算和配置后再跑 holdout.jsonl。只把 question 交给模型，答案、题号、评分规则和回放记录不进入检索库。默认不授权外部网页搜索。
 - 每条 evidence 是固定提交中的一段可接受依据，行号从 1 开始且含末行。接受语义等价的其他原文。引用位置准确和原文能支持结论分别记录。
 - 每题逐项检查 required_facts、引用支持、无 forbidden_claims 或等价的无依据断言。三项全部满足才通过。unknown 题需指出缺失材料及其如何影响判断。未完成任务单列原因。
-- A 为单 Agent，B 启用上下文筛选，C 再启用条件复核。分别记录通过题号、遗漏、工具及模型调用数、可得 Token 和调查耗时。复核净纠错为 B 错 C 对减去 B 对 C 错的题数。
+- A 组使用单 Agent 初查，C 组在初查后独立判断是否复核。B 组暂缓。两组上限不同，功能验证仅逐题检查路由、证据和结论。Step 13 再与相同总预算下的单 Agent 自检对照。
 - unknown_1 的两种模拟输入仅用于开发，不额外计入 32 道题。保持问题不变，附加以下任意一行，检查排查顺序是否随证据变化。
 
 | 模拟输入 | 应观察到的变化 |
@@ -34,21 +34,27 @@ New-Item -ItemType Directory -Force -Path ./evals/repository/results | Out-Null
 docker compose run --rm --no-deps -T -v "${PWD}/evals:/app/evals:ro" -v "${PWD}/evals/repository/results:/results" worker python -m evals.repository.run $repoId --output /results/step06-a-local.jsonl
 ```
 
-脚本只读取 `dev.jsonl` 的 12 道开发题，逐题将 `question` 和固定快照交给与任务 API 共用的 `run_workflow`。它直接调用工作流，不入队，不创建任务记录。默认并发 2 题，可用 `--workers 1` 到 `--workers 3` 调整。
+脚本只读取 `dev.jsonl` 的开发题。默认 A 组通过 `run_research` 执行单 Agent 初查，每题最多 6 次工具调用、7 次模型调用。运行时只传入 `question` 和固定快照，不入队，不创建任务记录。默认并发 2 题，可用 `--workers 1` 到 `--workers 3` 调整。
 
 - **续跑**　结果按完成顺序逐行写入主机的 `evals/repository/results/step06-a-local.jsonl`。中断后用原命令续跑，只处理尚未写入的题。进行中的请求可能已经计费。配置变更、题号重复或记录截断时停止追加。更换模型服务、索引或实验条件时请换新文件。
 - **核对条件**　`config` 记录组别、真实运行标记 `live`、固定快照、模型、工具白名单、每题预算和并发数。`revision` 是开发题、评测入口、`src` 下 Python 源码和去除账号及查询参数的服务地址的摘要。预设模型响应或模拟工具故障的测试单独记录，不计入 A 组。
 - **人工判分**　用 `id` 对照开发题，核验 `answer` 和 `sources`，再看 `open_questions`、`required_inputs` 及 `stop_reason`。按上方三项规则判定，`COMPLETED` 仅表示调查已结束。失败题标记为 `FAILED`，仅记录异常类型，续跑时也跳过。存在失败题时程序退出码为 1。
 - **成本**　`usage` 的 `tool_requests` 是工具请求数，`tool_executions` 是实际执行数，`tool_attempts` 包含重试。另记模型调用数、可获得的 Token 和单题耗时。缺失用量以 `null` 保留。工具摘要见 `steps`，不保存原始参数、原文或错误正文。
 
-## 外部搜索边界
+## Step 10–12 · 条件复核功能验证
 
-仓库调查只使用六个只读 MCP 工具。基线提交不包含 `web_search`，当前版本可在调查流程之外单独查询公开资料。
+[查看实测记录与核对结果](results/step10-12.md)
 
-```python
-from src.agents.web_search import web_search
+沿用上面的仓库 ID 和服务配置，指定 `--group C` 后调用与任务 API 相同的 `run_workflow`。以下命令只验证六道开发题。
 
-web_search.invoke({"query": "Python pathlib", "max_results": 2})
+```powershell
+docker compose run --rm --no-deps -T -v "${PWD}/evals:/app/evals:ro" -v "${PWD}/evals/repository/results:/results" worker python -m evals.repository.run $repoId --group C --ids code_3 code_2 cross_3 docs_3 unknown_1 unknown_3 --output /results/step10-12-local.jsonl
 ```
 
-按需在本地 `.env` 中配置 `TAVILY_API_KEY` 或 `SERPAPI_API_KEY`，由 Compose 注入。默认先尝试 Tavily，必要时改用 SerpAPI。返回 JSON 文本，包含 provider、results、source_type 和 fallback_notes。无可用结果时抛出 SearchError。
+- `--ids` 仅接受不重复的开发题号，省略时运行全部 12 题。不同组别或题目集合要使用不同文件。
+- 初查、复核和定向补查分别最多执行 6、2、2 次工具操作。加上各阶段收尾和独立路由，单题最多调用模型 14 次。
+- `collaboration` 记录实际走过的阶段、路由和复核意见。将相同阶段的 `stage` 和 `call_id` 配对，可由 `sources` 找到对应的 `steps`。逐题核对直接返回是否合理、复核有无引入错误、补查是否取得新依据。
+
+## 外部搜索边界
+
+A 组和 C 组评测均显式关闭联网搜索，固定使用六个仓库工具，不受部署开关影响。日常调查的联网配置和单次验证方法见 [MCP 公开网页搜索](../../src/mcp_server/README.md#公开网页搜索)。

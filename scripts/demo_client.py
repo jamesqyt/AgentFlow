@@ -8,6 +8,13 @@ import httpx
 
 def show_summary(info: dict):
     """HTTP 和直接调查共用输出。旧任务没有调查摘要时只展示原有回答和来源。"""
+    collaboration = info.get("collaboration") or {}
+    if route := collaboration.get("route"):
+        print("路由", route["decision"], route["reason"])
+    if review := collaboration.get("review"):
+        print("复核", review["verdict"], review["reason"])
+        if collaboration.get("follow_up"):
+            print("已定向补查", review.get("follow_up_question") or "")
     if reason := info.get("stop_reason"):
         print("停止原因", reason)
     for question in info.get("open_questions", []):
@@ -59,7 +66,10 @@ def main():
         print(task["result"])
         show_summary(info)
         for source in info.get("sources", []):
-            print(f"{source['path']}:{source['start_line']}-{source['end_line']} {source['url']}")
+            stage = f"[{source['stage']}] " if source.get("stage") else ""
+            print(
+                f"{stage}{source['path']}:{source['start_line']}-{source['end_line']} {source['url']}"
+            )
 
 
 if __name__ == "__main__":

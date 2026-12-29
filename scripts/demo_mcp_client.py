@@ -48,11 +48,11 @@ async def demo(context: ToolContext, query: str | None = None, ask: str | None =
         result = await run_workflow(ask, context)
         for number, step in enumerate(result["steps"], 1):
             print(
-                f"[{number}] {step['tool']} {step['args']} → {step['status']} "
+                f"[{number} {step.get('stage', 'research')}] {step['tool']} → {step['status']} "
                 f"({step['attempts']} 次尝试，{step['latency_ms']} ms)"
             )
             if step["error_code"]:
-                print("   ", step["error_code"], step["error_message"])
+                print("   ", step["error_code"])
             for source in step["sources"][:3]:
                 print("   ", source.get("label", source.get("kind", "原文")), source["url"])
             if len(step["sources"]) > 3:

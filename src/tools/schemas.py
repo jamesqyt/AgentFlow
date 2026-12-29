@@ -33,7 +33,7 @@ class ToolExecutionResult(BaseModel):
         truncated = bool(data.get("truncated"))
         if truncated or data.get("skipped"):
             status = "partial"
-        elif data.get("matches") == [] or data.get("files") == []:
+        elif data.get("matches") == [] or data.get("files") == [] or data.get("results") == []:
             status = "empty"
         else:
             status = "success"
