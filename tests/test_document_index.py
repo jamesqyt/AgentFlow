@@ -91,7 +91,8 @@ class IndexTests(unittest.TestCase):
             store.count.side_effect = lambda index: len(self.result.chunks)
             self.store = store
         else:
-            self.assertIn("QDRANT_URL", os.environ)
+            # 不把整个进程环境传给断言，否则失败时会把服务密钥写入测试输出。
+            self.assertTrue(os.getenv("QDRANT_URL"), "集成测试需要显式配置 QDRANT_URL")
             self.store = VectorStore
         self.result = ProcessingResult()
         self.enterContext(patch("src.rag.indexer.process_documents", return_value=self.result))
