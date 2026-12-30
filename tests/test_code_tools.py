@@ -7,7 +7,12 @@ from pathlib import Path
 from uuid import uuid4
 
 from src.repository.code_tools import CodeTools
-from src.repository.git_provider import GitRepository, RestrictedPath, SourceNotFound, SourceTooLarge
+from src.repository.git_provider import (
+    GitRepository,
+    RestrictedPath,
+    SourceNotFound,
+    SourceTooLarge,
+)
 
 
 class CodeToolsTests(unittest.TestCase):

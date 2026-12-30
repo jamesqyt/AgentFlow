@@ -19,15 +19,16 @@ class RepositoryError(Exception):
     """Public failure reason. Do not expose Git stderr or local paths."""
 
 
-class RestrictedPath(RepositoryError):
+# 保留仓库模块对外提供的异常名，调用方可按类型区分读取失败的原因。
+class RestrictedPath(RepositoryError):  # noqa: N818
     """禁止读取的路径，例如仓库外部路径或密钥文件。"""
 
 
-class SourceNotFound(RepositoryError):
+class SourceNotFound(RepositoryError):  # noqa: N818
     """在指定版本中没有找到该文件。"""
 
 
-class SourceTooLarge(RepositoryError):
+class SourceTooLarge(RepositoryError):  # noqa: N818
     """文件超过单次读取上限。"""
 
 

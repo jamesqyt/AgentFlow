@@ -6,7 +6,12 @@ from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
-from src.repository.git_provider import GitRepository, RepositoryError, canonical_url, validate_revision
+from src.repository.git_provider import (
+    GitRepository,
+    RepositoryError,
+    canonical_url,
+    validate_revision,
+)
 
 
 class RepositoryTests(unittest.TestCase):

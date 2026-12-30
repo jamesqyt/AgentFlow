@@ -1,12 +1,29 @@
-# AgentFlow · 只读代码仓库调查助手
+# AgentFlow · 代码仓库智能诊断助手
 
-导入公开 GitHub 仓库，选定一次提交，然后提问。调查 Agent 追踪调用、阅读源码和检索文档。初查后，模型独立判断是否交给复核 Agent 验证。若仍缺关键依据，调查 Agent 可以定向补查一轮。你可以打开回答附带的 GitHub 链接核对原文，也可以在同一任务中补充脱敏日志或复现步骤，对比诊断前后的变化。
+**在指定的 Git 提交上追踪代码行为，拿到附有文件、行号和原文链接的诊断报告。** 当源码无法解释现场现象时，你可以在同一任务里补充脱敏日志或复现步骤，对比新旧报告，查看哪些判断发生了变化。
 
-例如，原版项目的 `search_general` 名称像一个网页搜索工具。要确认普通调用做了什么，可以顺着它对 `llm_research` 的调用读到模型请求。
+例如，旧版系统在 Worker 重启后提示找不到审批检查点。一次调查可以核对检查点存储方式和任务 ID 的传递路径。如果补充记录显示首次执行与恢复使用了不同的 ID，就需要先排查标识传递。报告会保留此前的判断和证据，供你逐条核实。
+
+| 能力 | 实现 |
+| --- | --- |
+| 调查与复核 | LangGraph 编排两个 LangChain Agent。调查 Agent 自主选工具，独立路由判断是否复核，必要时再定向补查一次 |
+| 源码与文档 | 只读 MCP 服务查找文件、Python 定义与候选引用。Markdown 文档通过关键词和 Qdrant 向量检索召回，按需重排并返回原文区间 |
+| 异步诊断 | FastAPI 接收请求，Redis 传递任务，Celery Worker 执行调查，PostgreSQL 保存快照、执行记录和最多四版报告 |
+
+**适用范围**　v1.0.0 面向可信本地环境中的公开 GitHub 仓库，提供 Swagger 和命令行客户端。服务只读取目标仓库，不运行其中的代码，也不修改仓库。模型的归因需要结合原文和现场信息核实。
+
+[第一次调查](#第一次调查) · [补充材料](#4-在原任务上补充材料) · [架构图与代码入口](ARCHITECTURE.md) · [开发与验证](#开发与验证)
 
 ## 本地启动
 
-准备 Docker 和 Docker Compose。在项目根目录执行以下 PowerShell 命令。已有 `.env` 时保留本机配置。
+准备 Git、Docker 和支持 `!override` 的 Docker Compose。首次构建需要联网下载镜像、Python 依赖和分词词表。首次获取源码可在 PowerShell 中执行以下命令。已有本地项目时直接进入原目录，以便复用 Compose 数据卷。
+
+```powershell
+git clone https://github.com/jamesqyt/AgentFlow.git
+Set-Location AgentFlow
+```
+
+在根目录创建本机配置。已有 `.env` 时保留原文件。
 
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
@@ -18,22 +35,24 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 - **从旧版升级时**，先在旧服务处理完排队、执行中和待审批的任务。旧审批依赖 Worker 进程内的检查点，升级后无法恢复。已有仓库调查是否支持补充，以任务详情的 `can_supplement` 为准。
 
 ```powershell
-docker compose up -d --build
+docker compose config --quiet
+docker compose up -d --build --wait
 docker compose ps -a
+Invoke-RestMethod http://localhost:8000/health
 ```
 
-打开 [Swagger](http://localhost:8000/docs)。一次性服务 `mcp-init` 显示 `Exited (0)` 表示初始化成功。
+健康检查返回 `healthy` 后，打开 [Swagger](http://localhost:8000/docs)。正常情况下有六个常驻服务，一次性服务 `mcp-init` 显示 `Exited (0)` 表示初始化成功。默认加载 [本地覆盖配置](docker-compose.override.yml)，仅向本机发布 8000、5432 和 6379 端口。请勿只加载主配置或将服务直接暴露到公网。使用 `docker compose stop` 停止服务，`docker compose start` 重新启动。删除数据卷会丢失报告、仓库和索引。
 
 ## 第一次调查
 
 ### 1. 导入一个可复现的版本
 
-在 PowerShell 中执行以下命令。也可以在 Swagger 使用 `POST /api/v1/repositories` 和 `GET /api/v1/repositories/{id}`。
+示例调查的是本仓库的历史提交 [4842c34](https://github.com/jamesqyt/AgentFlow/commit/4842c3478033543b68873f68f5e5205f50eba755)，其中包含旧版写作和审批流程。在 PowerShell 中执行以下命令。也可以在 Swagger 使用 `POST /api/v1/repositories` 和 `GET /api/v1/repositories/{id}`。
 
 ```powershell
 $api = "http://localhost:8000/api/v1"
 $body = @{
-    url = "https://github.com/jamesqyt/multi-agent-system-using-langgraph"
+    url = "https://github.com/jamesqyt/AgentFlow"
     revision = "4842c34"
 } | ConvertTo-Json
 $repo = Invoke-RestMethod -Method Post -Uri "$api/repositories" -ContentType "application/json" -Body $body
@@ -129,7 +148,16 @@ Docker、本机和 Swagger 三种提交方式任选一种。本机可用 `python
 - [MCP 工具测试与直接提问](src/mcp_server/README.md) · [文档索引与检索](src/rag/README.md)
 - [固定版本问答评测](evals/repository/README.md) · [原版任务回放](scripts/baseline.py)
 
-要回放旧版审批流程，请在本机已有 `multi-agent-system-using-langgraph-worker:latest` 镜像和完整 Git 历史时执行 `python scripts/baseline.py`。它在断网容器内用预设模型响应运行原版代码，结果写入 `docs/baseline/step01.json`。
+使用 Python 3.13 和 uv 在项目根目录运行以下检查。默认测试无需真实模型密钥，首次运行需要下载依赖和分词词表。依赖独立数据库、Qdrant 和已导入仓库的集成用例会显示跳过原因。
+
+```powershell
+uv run --locked --extra dev ruff check src scripts tests
+uv run --locked --extra dev python -m pytest -q -rs
+```
+
+**验收一条完整诊断**　按上文第 1、4 步运行。检查 V1 来源链接中的提交 SHA，补充后确认任务 ID 和 SHA 保持不变、版本变为 V2、V1 仍可查询。用相同请求 ID 和内容重试，应返回同一目标版本。以上检查验证服务和报告流程，跨题集的模型效果对比另行开展。
+
+如需回放旧版审批流程，请在已有完整 Git 历史且已启动本项目 Worker 的目录中执行 `python scripts/baseline.py`。它复用当前 Worker 镜像，在断网容器内用预设模型响应运行原版代码，结果写入 `docs/baseline/step01.json`。
 
 ## 许可
 

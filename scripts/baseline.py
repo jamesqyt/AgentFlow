@@ -18,13 +18,14 @@ ROOT = Path(__file__).resolve().parents[1]
 def replay():
     import logging
     logging.disable(logging.INFO)
-    import src.agents.research_agent as research
     import src.agents.tools as tools
-    import src.agents.workflow as graph
     import src.agents.writing_agent as writing
+    from tenacity import wait_none
+
+    import src.agents.research_agent as research
+    import src.agents.workflow as graph
     import src.api.routes.tasks as routes
     import src.worker.celery_app as worker
-    from tenacity import wait_none
 
     assert graph.__file__.startswith("/baseline/source.zip/")
     cases = []
@@ -37,15 +38,15 @@ def replay():
         history = []
         row = SimpleNamespace(status="PENDING", result=None)
 
-        def update(_, status, result=None):
+        def update(_, status, result=None, *, row=row, history=history):
             row.status = status.value
             row.result = result
             history.append(row.status)
 
-        async def api_update(db, key, status):
+        async def api_update(db, key, status, *, update=update):
             update(key, status)
 
-        def respond(prompt):
+        def respond(prompt, *, fail=fail):
             if fail:
                 raise TimeoutError("simulated timeout")
             return SimpleNamespace(content="模拟调查结果，未提供仓库源码。")
@@ -86,18 +87,24 @@ def replay():
                 enqueue.assert_not_called()
                 assert row.status == "FAILED" and row.result is None
             assert cleanup.call_count == int(approved)
-            cases.append(dict(
-                case=name, statuses=history, research=findings,
-                research_calls=model.return_value.invoke.call_count,
-                draft=paused["interrupt"]["draft"], approval_response=response.status,
-                resume_calls=enqueue.call_count, cleanup_calls=cleanup.call_count,
-                result=row.result,
-            ))
-    return dict(commit=REV, mode="offline_mock", question=QUESTION, cases=cases)
+            cases.append({
+                "case": name, "statuses": history, "research": findings,
+                "research_calls": model.return_value.invoke.call_count,
+                "draft": paused["interrupt"]["draft"], "approval_response": response.status,
+                "resume_calls": enqueue.call_count, "cleanup_calls": cleanup.call_count,
+                "result": row.result,
+            })
+    return {"commit": REV, "mode": "offline_mock", "question": QUESTION, "cases": cases}
 
 
 def main():
-    image = "multi-agent-system-using-langgraph-worker:latest"
+    # Compose 默认用项目目录命名镜像，直接读取当前 Worker 使用的镜像 ID。
+    images = subprocess.check_output(
+        ["docker", "compose", "images", "-q", "worker"], cwd=ROOT, text=True,
+    ).splitlines()
+    if not images:
+        raise SystemExit("请先在项目根目录执行 docker compose up -d --build")
+    image = images[0]
     with tempfile.TemporaryDirectory(dir=ROOT) as folder:
         snapshot = Path(folder)
         subprocess.run(["git", "archive", "--format=zip", "-o",

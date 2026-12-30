@@ -7,10 +7,9 @@ from collections.abc import Iterator
 def definitions(tree: ast.Module, symbol: str) -> Iterator[tuple[int, str, int]]:
     """保留所有同名定义，返回定义行、类型和定义结束行。"""
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if node.name == symbol:
-                kind = "class" if isinstance(node, ast.ClassDef) else "function"
-                yield node.lineno, kind, node.end_lineno or node.lineno
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name == symbol:
+            kind = "class" if isinstance(node, ast.ClassDef) else "function"
+            yield node.lineno, kind, node.end_lineno or node.lineno
 
 
 def references(tree: ast.Module, symbol: str) -> Iterator[tuple[int, str, int]]:

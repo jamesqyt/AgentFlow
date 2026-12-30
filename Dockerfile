@@ -57,6 +57,5 @@ ENV PATH="/app/.venv/bin:$PATH"
 # Set Python path so 'src' modules are discoverable
 ENV PYTHONPATH=/app
 
-# Default command (will be overridden in docker-compose)    容器启动时执行的默认命令
-# Note: Replace this with your actual entry point once you create it
-CMD ["python", "-c", "print('Container is ready. Configure your entry point.')"]
+# 默认运行 API。Compose 为 Worker、MCP 服务和初始化任务分别指定命令。
+CMD ["uvicorn", "src.api.main:app", "--host", "0.0.0.0", "--port", "8000"]

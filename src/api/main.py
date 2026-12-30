@@ -50,9 +50,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
 
 app = FastAPI(
-    title="AgentFlow 仓库调查",
+    title="AgentFlow 代码仓库智能诊断助手",
     description="先导入仓库，再使用已登记的仓库 ID 和完整提交 SHA 提交问题，按任务 ID 查看回答和来源。",
-    version="0.1.0",
+    version="1.0.0",
     lifespan=lifespan,
 )
 

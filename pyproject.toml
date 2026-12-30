@@ -1,7 +1,7 @@
 [project]
 name = "multi-agent-system-langgraph"
-version = "0.1.0"
-description = "A multi-agent system built with LangGraph, FastAPI, and Celery for orchestrating AI agents"
+version = "1.0.0"
+description = "AgentFlow investigates public GitHub snapshots with LangGraph agents, read-only MCP tools and versioned diagnostic reports."
 requires-python = ">=3.13"
 readme = "README.md"
 authors = [{ name = "AkhileshMalthi" }]

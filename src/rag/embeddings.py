@@ -42,7 +42,7 @@ class EmbeddingClient:
         if self.url and not self.url.endswith("/embeddings"):
             self.url += "/embeddings"   # 添加后缀
         identity = f"openai-compatible:{self.url}:{self.model}:{DIMENSION}"
-        self.version = sha256(identity.encode()).hexdigest()[:16]       # 给模型生成版本标识；不同的模型语义空间是不一样的，不能修改 
+        self.version = sha256(identity.encode()).hexdigest()[:16]       # 给模型生成版本标识；不同的模型语义空间是不一样的，不能修改
 
     def embed(self, texts: list[str], *, query_timeout: float | None = None) -> list[list[float]]:
         """按单批调用，批次之间由索引器保存进度。"""
@@ -51,7 +51,7 @@ class EmbeddingClient:
             raise ValueError("缺少 Embedding 配置")
         if not 1 <= len(texts) <= BATCH_SIZE or any(not t.strip() for t in texts):
             raise ValueError("向量输入为空或超出批量上限")
-        
+
         # 离线批处理允许重试，在线查询只尝试一次，给关键词降级留出时间。
         send = request if query_timeout is None else httpx.Client.request   # 构建请求客户端
         with httpx.Client(timeout=query_timeout if query_timeout is not None else 30) as client:

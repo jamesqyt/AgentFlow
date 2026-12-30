@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # 仅在 Compose 网络内提供向量服务，不阻塞 API 和仓库导入。
   qdrant:
@@ -10,7 +8,7 @@ services:
 
   # 1. Database Service
   db:
-    image: postgres:15  # 使用已经存在的镜像
+    image: postgres:15
     restart: always
     environment:
       POSTGRES_USER: user
@@ -64,7 +62,6 @@ services:
   # 4. Worker Service (Celery)
   worker:
     build: .
-    # We will point to the celery app instance later
     command: celery -A src.worker.celery_app worker --loglevel=info
     volumes:
       - mcp_credentials:/run/agentflow:ro

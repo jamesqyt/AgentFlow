@@ -1,7 +1,15 @@
 .env
 .env.*
-!.env.example
 .git
 .venv
 logs
+.pytest_cache
+.ruff_cache
+dist
+docs
+*.log
+**/.env
+**/.env.*
+**/.venv
 **/__pycache__
+!.env.example

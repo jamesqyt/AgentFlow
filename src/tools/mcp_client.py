@@ -16,11 +16,14 @@ async def repository_client(url: str = DEFAULT_URL, token: str | None = None):
     """服务地址和凭证只能由应用指定，不能从模型的工具参数中读取。"""
     if token is None:
         token = Path("/run/agentflow/token").read_text().strip()
-    async with httpx.AsyncClient(   # 负责 HTTP 网络请求
-        headers={"Authorization": f"Bearer {token}"}, timeout=30, trust_env=False,
-        follow_redirects=False,     # 不自动跟随 HTTP 重定向。
-    ) as http:
-        async with streamable_http_client(url, http_client=http) as (reader, writer, _):    # 负责 MCP 消息传输
-            async with ClientSession(reader, writer) as session:    # 负责 MCP 协议操作
-                await asyncio.wait_for(session.initialize(), timeout=15)
-                yield session   # yield是把数据交给外部（with代码块）使用，同时保留原始执行位置，（等待with代码块执行完）恢复后续执行
+    # 依次建立 HTTP 连接、MCP 消息流和协议会话。调用方退出时按相反顺序释放。
+    async with (
+        httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {token}"}, timeout=30, trust_env=False,
+            follow_redirects=False,
+        ) as http,
+        streamable_http_client(url, http_client=http) as (reader, writer, _),
+        ClientSession(reader, writer) as session,
+    ):
+        await asyncio.wait_for(session.initialize(), timeout=15)
+        yield session

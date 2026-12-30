@@ -1,5 +1,5 @@
 """Asynchronous public GitHub repository imports."""
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, HTTPException, Query
@@ -71,7 +71,7 @@ def schedule(key: UUID, request: Revision | None, url: str | None = None):
             key = existing
         repo = lookup(db, key, lock=True)
         if (repo.status == "IMPORTING" and
-                datetime.now(timezone.utc) - repo.updated_at < timedelta(minutes=5)):
+                datetime.now(UTC) - repo.updated_at < timedelta(minutes=5)):
             raise HTTPException(409, "Import already in progress")
         if request is not None:
             repo.revision = request.revision
