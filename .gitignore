@@ -1,4 +1,10 @@
-evals/repository/results
+# 仅跟踪已核对的最终结果和报告，忽略本地复跑记录。
+/experiment/repository/results/*
+!/experiment/repository/results/step06-a-final.jsonl
+!/experiment/repository/results/step06-a.md
+!/experiment/repository/results/step10-12-check.jsonl
+!/experiment/repository/results/step10-12.md
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
@@ -186,11 +192,7 @@ cython_debug/
 .abstra/
 
 # Visual Studio Code
-#  Visual Studio Code specific template is maintained in a separate VisualStudioCode.gitignore 
-#  that can be found at https://github.com/github/gitignore/blob/main/Global/VisualStudioCode.gitignore
-#  and can be added to the global gitignore or merged into this file. However, if you prefer, 
-#  you could uncomment the following to ignore the entire vscode folder
-# .vscode/
+.vscode/
 
 # Ruff stuff:
 .ruff_cache/

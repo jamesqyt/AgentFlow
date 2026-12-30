@@ -1,5 +1,6 @@
 """离线验证关键词、混合检索、范围隔离及异常降级。"""
 
+import json
 import os
 import unittest
 from hashlib import sha256
@@ -372,6 +373,16 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(count_tokens(result.data["context"]), result.data["token_count"])
         self.assertLessEqual(result.data["token_count"], 20)
 
+    def test_source_links_without_git_repository(self):
+        with get_sync_db() as db:
+            self.add_chunk(db, "docs/指南 #1.md", "CHECK_SOURCE_LINK")
+        with patch.object(GitRepository, "__init__", side_effect=AssertionError("无需创建 Git 仓库")):
+            result = self.retriever.search("CHECK_SOURCE_LINK", "keyword")
+        hit = result.data["matches"][0]
+        url = f"https://github.com/test/example/blob/{self.ctx.commit_sha}/docs/%E6%8C%87%E5%8D%97%20%231.md#L1"
+        self.assertEqual(hit["url"], url)
+        self.assertEqual(hit["selected_ranges"][0]["url"], url)
+
     def test_wrong_line(self):
         with get_sync_db() as db:
             row = db.get(DocumentChunkRecord, (self.index, self.ids[2]))
@@ -505,22 +516,32 @@ class RetrievalTests(unittest.TestCase):
 
     def test_store_checks_scope(self):
         index = SimpleNamespace(**self.ctx.model_dump(), id=self.index)
-        payload = {
+        expected = {
             **self.ctx.model_dump(mode="json"),
             "index_id": str(index.id),
             "chunk_id": str(self.ids[0]),
             "embedding_hash": self.digest(0),
         }
-        point = {"id": point_id(index.id, self.ids[0]), "score": 0.55, "payload": payload}
+        point = {}
 
         def handler(request):
+            if request.method == "PUT":
+                point.update(json.loads(request.content)["points"][0])
+                return httpx.Response(200, json={"result": {"status": "completed"}})
             return httpx.Response(200, json={"result": {"points": [point]}})
 
         with httpx.Client(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
             store = VectorStore(client, "test")
+            with get_sync_db() as db:
+                row = db.get(DocumentChunkRecord, (index.id, self.ids[0]))
+                store.upsert(index, [row], {row.embedding_hash: [1.0]})
+            # 检查实际发往 Qdrant 的字段，正文和分块结构只能存入 PostgreSQL。
+            self.assertEqual(point["payload"], expected)
+            self.assertEqual(point["id"], point_id(index.id, self.ids[0]))
+            point["score"] = 0.55
             self.assertEqual(store.search(index, [1.0], 0.6), {})
             self.assertIn(self.ids[0], store.search(index, [1.0], 0.4))
-            payload["commit_sha"] = "b" * 40
+            point["payload"]["commit_sha"] = "b" * 40
             with self.assertRaises(ValueError):
                 store.search(index, [1.0], 0.4)
 

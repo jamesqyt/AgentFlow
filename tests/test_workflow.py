@@ -11,8 +11,9 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import ChatOpenAI
 from mcp.types import CallToolResult
 
+from experiment.repository.run import run_research
 from src.agents.research_agent import TOOL_LIMIT
-from src.agents.workflow import run_research, run_workflow
+from src.agents.workflow import run_workflow
 from src.mcp_server.server import mcp
 from src.tools.manager import CODE_TOOLS, ToolManager
 from src.tools.schemas import ToolExecutionResult
@@ -143,6 +144,8 @@ async def test_investigation_evidence(snapshot, session, respond, scenario):
         ChatOpenAI, "_agenerate", side_effect=respond(*turns, answer=report, usage=usage)
     ) as model:
         result = await run_research("search 联网了吗？", snapshot)
+    assert "collaboration" not in result
+    assert model.await_count == len(turns) + 1
     shown = [json.loads(call.args[0][-1].content) for call in model.call_args_list[1:]]
     if scenario == "first_miss":
         assert shown[0]["status"] == "empty"

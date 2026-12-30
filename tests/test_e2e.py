@@ -12,7 +12,7 @@ from sqlalchemy import update
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
-from scripts.demo_client import show_summary
+from demo.demo_client import show_summary
 from src.database.connection import get_sync_db
 from src.database.crud import recover_stalled_tasks
 from src.database.models import Task, TaskRound

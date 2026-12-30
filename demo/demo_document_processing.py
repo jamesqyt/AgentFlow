@@ -1,4 +1,4 @@
-"""在 Worker 中运行 python -m scripts.demo_document_processing <仓库UUID> <完整SHA>。"""
+"""在 Worker 中运行 python -m demo.demo_document_processing <仓库UUID> <完整SHA>。"""
 
 import argparse
 import json

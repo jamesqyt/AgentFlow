@@ -13,7 +13,9 @@ EXCLUDED = {    # 这些路径下的不读取
     "__pycache__",
     "dist",
     "build",
+    # 历史快照和当前版本的实验材料都不参与文档索引。
     "evals",
+    "experiment",
 }
 
 

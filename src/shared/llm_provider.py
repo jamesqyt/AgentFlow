@@ -1,4 +1,4 @@
-"""LLM Provider factory for multi-provider support."""
+"""通过 OpenAI 兼容接口创建聊天模型。"""
 
 import os
 from typing import Any
@@ -13,13 +13,7 @@ def get_llm(
     api_key: str | None = None,
     **kwargs: Any,
 ) -> BaseChatModel:
-    """Create an OpenAI-compatible chat model.
-
-    Explicit arguments take precedence over environment variables:
-      - LLM_BASE_URL or OPENAI_BASE_URL
-      - LLM_MODEL or LLM_MODEL_NAME
-      - LLM_API_KEY
-    """
+    """优先使用调用方传入的参数，未指定时读取环境变量。"""
     llm_url = base_url or os.getenv("LLM_BASE_URL") or os.getenv("OPENAI_BASE_URL")
     llm_model = model or os.getenv("LLM_MODEL") or os.getenv("LLM_MODEL_NAME")
     llm_key = api_key or os.getenv("LLM_API_KEY")

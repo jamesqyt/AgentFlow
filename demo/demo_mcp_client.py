@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 
-from scripts.demo_client import show_summary
+from demo.demo_client import show_summary
 from src.tools.manager import ToolManager
 from src.tools.mcp_client import repository_client
 from src.tools.schemas import ToolContext

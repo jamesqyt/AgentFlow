@@ -2,6 +2,7 @@
 
 import json
 import os
+from contextlib import asynccontextmanager
 from functools import partial
 from time import perf_counter
 from typing import TypedDict
@@ -66,7 +67,7 @@ class WorkflowState(TypedDict, total=False):
 
 
 def _materials(state: WorkflowState) -> str:
-    """负责从 WorkflowState 中提取必要信息，重新组织成下一阶段的模型输入"""
+    """按调查阶段组织模型输入，区分已读证据与未读线索。"""
     question = state["question"]
     if history := state.get("continuation"):
         # 历史来源只传版本和位置，不混入本轮工具证据。现场材料单独编号，保留提交顺序。
@@ -89,20 +90,17 @@ def _materials(state: WorkflowState) -> str:
     if "research" not in state:
         return question
 
-    # 获取初查结果
     research = state["research"]
     draft = research["report"]
-    # 先给原文，再给待审核的初稿。
-    evidence = research["evidence"].copy()  # Agent 实际读取到的原文及其工具反馈正文; .copy为了防止修改原数据
-
-    # 根据执行阶段补充证据
+    # 补查时合并两轮证据，保留初查记录不变。
+    evidence = research["evidence"].copy()
     review = state.get("reviewer")
     if review:
         evidence.extend(review["evidence"])
 
     parts = [
         "已读原文（每条独立编号）：",
-        *dict.fromkeys(evidence),       # 调用函数实现原文去重
+        *dict.fromkeys(evidence),
         "用户问题：" + question,
         ("本轮待复核初稿：" if "continuation" in state else "候选答案：") + draft["answer"],
         "待确认：" + json.dumps(draft["open_questions"], ensure_ascii=False),
@@ -121,7 +119,6 @@ def _materials(state: WorkflowState) -> str:
 def _check_route(data: dict, research: dict) -> dict:
     """独立模型提议直接交付时，再核对初查的真实证据和未读线索。"""
     decision, reason = data.get("decision"), data.get("reason")
-    # 首先验证模型的输出格式
     if decision not in ("DIRECT", "REVIEW") or not isinstance(reason, str) or not reason.strip():
         return {"decision": "REVIEW",
                 "reason": "路由结果无效，转交独立复核。"}
@@ -148,18 +145,11 @@ def _check_route(data: dict, research: dict) -> dict:
             "reason": reason.strip()}
 
 
-def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
+def create_workflow(model, tools_description: list[dict], manager: ToolManager):
     """外层图负责交接，内层 Agent 自主决定工具和参数。"""
 
     async def investigate(stage: str, prompt: str, state: WorkflowState, limit: int, previous=()):
-        """
-        这里是真正执行调查的位置
-        Args：
-            stage		标识当前阶段
-            prompt		定义 Agent 的角色和行为
-            state	    当前任务及前序阶段材料
-            limit	    工具调用预算
-        """
+        """每个阶段独立运行 Agent，只通过工作流状态交接调查材料。"""
         started = perf_counter()
         question = _materials(state)
         continuing = "continuation" in state
@@ -177,36 +167,33 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
 缺少现场证据时照常填写 required_inputs，列出建议核实的材料及用途。不要要求用户在本任务中再次提交材料。"""
         if stage == "reviewer" and (check := state["router"]["check"]):
             question += "\n待核实的仓库问题（仅供定位）：" + check
-        agent = create_agent(       # LangChain 提供的 Agent 构建接口
+        agent = create_agent(
             model=model,
-            tools=tools_descripton,
-            context_schema=ToolManager,     # 声明了 Agent 在运行时的上下文类型
+            tools=tools_description,
+            context_schema=ToolManager,
             system_prompt=prompt,
             middleware=[
-                wrap_model_call(partial(select_action, limit=limit)),   # partial提前绑定函数的部分参数
+                wrap_model_call(partial(select_action, limit=limit)),
                 execute_tool,
-                # 限制工具调用次数与模型调用次数
+                # 工具预算耗尽后，留一次模型调用整理结论。
                 ToolCallLimitMiddleware(run_limit=limit),
                 ModelCallLimitMiddleware(run_limit=limit + 1),
             ],
         )
 
-        # 执行agent，得到返回结果。
         result = await agent.ainvoke(
             {"messages": [HumanMessage(content=question)]},
-            context=manager     # 传入上下文
+            context=manager,
         )
-        # 原始消息结构化
         record = investigation_result(result["messages"], stage, limit, continuing=continuing)
 
-        # 首先获取当前阶段最后一次有效的工具执行记录。
+        # 末次有效调用若只定位到文件，交给后续节点判断是否仍需读取原文。
         last = next(
             (s for s in reversed(record["steps"]) if s["error_code"] != "NOT_EXECUTED"),
-            None
+            None,
         )
-        # 补充未读线索、待核实状态和耗时。
         record["leads"] = []
-        record["pending"] = False   # 这里表示是不是因为调用次数限制等原因还有未读的代码和文件
+        record["pending"] = False
         if last and last["kind"] != "source":
             known = [*previous, *record["sources"]]
             unread = [s for s in last["sources"] if _has_new_evidence(known, [s])]
@@ -219,7 +206,7 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
     async def research(state: WorkflowState):
         return {
             "research": await investigate(
-                "research",     # 标识当前阶段
+                "research",
                 REPOSITORY_PROMPT,
                 state,
                 CONTINUATION_LIMIT if "continuation" in state else TOOL_LIMIT,
@@ -234,7 +221,7 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
         messages = [SystemMessage(content=prompt), HumanMessage(content=_materials(state))]
         check = ""
         try:
-            reply = await model.ainvoke(messages)        # 只调用模型一次
+            reply = await model.ainvoke(messages)
         except Exception as exc:
             # 不将可能包含凭证、请求正文的异常消息带入任务结果。
             route = {
@@ -254,7 +241,6 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
 
     async def reviewer(state: WorkflowState):
         previous = state["research"]["sources"]
-        # 获取 Router 提出的待核实问题
         check = state["router"]["check"]
         record = await investigate("reviewer", REVIEWER_PROMPT, state, REVIEW_LIMIT, previous)
         proposal = record["report"]
@@ -263,13 +249,11 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
         if continuing and record["review"]["verdict"] == "INVALID":
             raise ValueError("续查复核结果不完整")
 
-        # 获取返回的决策
         verdict = proposal.get("verdict")
 
         onsite = continuing and proposal.get("observation_only") is True
-        # 判断当前复核是否需要额外的原文证据
         needs_source = check or state["research"]["pending"] or not (previous or onsite)
-        # 如果已经调用了工具，并准备修改答案，或者复核结束时仍存在线索未核实，也需要关注是否获得新证据。
+        # 复核要求修改初稿或仍有未读线索时，必须核对是否取得新证据。
         if record["steps"]:
             needs_source = needs_source or verdict == "REVISE" or record["pending"]
         if (
@@ -277,7 +261,7 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
             and verdict in ("ACCEPT", "REVISE")
             and record["review"]["verdict"] != "INVALID"
             and (record["pending"] or not _has_new_evidence(previous, record["sources"]))
-        ):      # 根据需要的复核新证据，不直接信任reviewer agent ，而是直接把决策变为FOLLOW_UP
+        ):
             record["report"] = None
             record["review"] = {
                 "verdict": "FOLLOW_UP",
@@ -289,7 +273,6 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
         return {"reviewer": record}
 
     async def follow_up(state: WorkflowState):
-        ''' 定向补查机制'''
         prompt = (
             REPOSITORY_PROMPT
             + """
@@ -302,7 +285,7 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
             "follow_up": await investigate(
                 "follow_up",
                 prompt,
-                state,      # 这里被修改了
+                state,
                 REVIEW_LIMIT,
                 state["research"]["sources"] + state["reviewer"]["sources"],
             )
@@ -314,31 +297,24 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
             return "follow_up"
         return END
 
-    graph = StateGraph(WorkflowState)       # 创建LangGraph流程
-    # 注册节点
+    graph = StateGraph(WorkflowState)
     graph.add_node("research", research)
     graph.add_node("router", router)
     graph.add_node("reviewer", reviewer)
     graph.add_node("follow_up", follow_up)
-    # 定义执行路径
     graph.add_edge(START, "research")
-    # 使用条件边
-    graph.add_conditional_edges(     # 是不是直接结束
+    # 权限或快照异常直接终止，其余初稿交给路由判断是否需要独立复核。
+    graph.add_conditional_edges(
         "research",
-        # s：当前工作流的状态
         lambda s: END if s["research"]["stop_reason"] in HARD_STOPS else "router",
         [END, "router"],
     )
-    graph.add_conditional_edges(    # 初稿可以直接交付，就结束工作流；需要复核就进入Reviewer Agent。
+    graph.add_conditional_edges(
         "router",
         lambda s: s["router"]["route"]["decision"],
-        {"DIRECT": END, "REVIEW": "reviewer"}
+        {"DIRECT": END, "REVIEW": "reviewer"},
     )
-    graph.add_conditional_edges(
-        "reviewer",
-        after_review,       # 使用了一个单独的函数来决定下一步
-        [END, "follow_up"]      # 进入补查节点
-    )
+    graph.add_conditional_edges("reviewer", after_review, [END, "follow_up"])
     graph.add_edge("follow_up", END)
     return graph.compile()
 
@@ -427,8 +403,8 @@ def _final_answer(state: WorkflowState) -> dict:
     )
 
 
-def _result(state: WorkflowState) -> dict:
-    """最终调查报告：仅导出公开摘要，不返回模型消息、继承原文或未经校验的模型字段。"""
+def build_report(state: WorkflowState, started: float) -> dict:
+    """汇总已执行的阶段，仅导出公开摘要，不返回模型消息或原始现场材料。"""
     stages = {}
     steps, sources = [], []
     for stage in ("research", "router", "reviewer", "follow_up"):
@@ -475,8 +451,12 @@ def _result(state: WorkflowState) -> dict:
         answer["diagnosis_update"] = details
     usage = {}
     for key in state["research"]["usage"]:
+        if key == "duration_ms":
+            continue
         counts = [s["usage"][key] for s in stages.values()]
         usage[key] = None if None in counts else sum(counts)
+    # 总耗时包含建立会话、发现工具和释放连接的时间。
+    usage["duration_ms"] = round((perf_counter() - started) * 1000)
     return {
         **answer,
         "sources": sources,
@@ -486,15 +466,15 @@ def _result(state: WorkflowState) -> dict:
     }
 
 
-async def run_workflow(
+@asynccontextmanager
+async def workflow_session(
     prompt: str,
     context: ToolContext,
     *,
-    research_only: bool = False,
     allow_web: bool | None = None,
     continuation: dict | None = None,
-) -> dict:
-    """ 绑定一个快照(由ToolContext提供仓库信息)，只发现一次工具，正常结束或异常退出均关闭连接。"""
+):
+    """绑定仓库快照，准备工作流与初始状态，退出时统一关闭 MCP 和模型连接。"""
     if not prompt.strip():
         raise ValueError("请提供调查问题")
     inputs: WorkflowState = {"question": prompt}
@@ -503,13 +483,11 @@ async def run_workflow(
             raise ValueError("请提供本轮现场材料")
         inputs["continuation"] = continuation
         allow_web = False
-    started = perf_counter()
     # Worker 每次 asyncio.run 都会关闭事件循环。模型连接仅在本次调查内复用，
     # 避免下一条任务从 SDK 缓存取出绑定旧循环的 HTTP 连接。
     # 长上下文复核有时超过 90 秒。延长读取等待，保持短连接超时，禁止自动重发。
     timeout = httpx.Timeout(90, connect=10, read=180)
-    async with (repository_client() as session,
-                httpx.AsyncClient(timeout=timeout) as http):
+    async with repository_client() as session, httpx.AsyncClient(timeout=timeout) as http:
         # 搜索密钥只用于调用服务，工具是否向模型开放由部署配置或调用方决定。
         if allow_web is None:
             allow_web = os.getenv("ENABLE_WEB_SEARCH", "").strip().lower() == "true"
@@ -520,26 +498,26 @@ async def run_workflow(
         if not ALLOWED.intersection(manager.schemas):
             raise RuntimeError("当前没有可用的仓库工具")
 
-        # 创建大模型
-        model = get_llm(temperature=0,
-                        timeout=timeout,
-                        max_retries=0,
-                        http_async_client=http)
-
-        # 创建工作流
-        workflow = create_workflow(model, tools_description, manager)
-        state = await workflow.ainvoke(     # 负责真正启动工作流并等待执行结束
-            inputs,
-            interrupt_after=["research"] if research_only else None
+        model = get_llm(
+            temperature=0,
+            timeout=timeout,
+            max_retries=0,
+            http_async_client=http,
         )
-    #
-    report = _result(state)
-    if research_only:
-        # 单独调用初查节点时保留其执行停止原因，不混入后续协作数据。
-        report.pop("collaboration")
-        report["stop_reason"] = state["research"]["stop_reason"] or report["stop_reason"]
-    report["usage"]["duration_ms"] = round((perf_counter() - started) * 1000)
-    return report
+        yield create_workflow(model, tools_description, manager), inputs
 
 
-run_research = partial(run_workflow, research_only=True)
+async def run_workflow(
+    prompt: str,
+    context: ToolContext,
+    *,
+    allow_web: bool | None = None,
+    continuation: dict | None = None,
+) -> dict:
+    """按图中定义的路由完成调查，支持在同一快照上补充材料。"""
+    started = perf_counter()
+    async with workflow_session(
+        prompt, context, allow_web=allow_web, continuation=continuation
+    ) as (workflow, inputs):
+        state = await workflow.ainvoke(inputs)
+    return build_report(state, started)

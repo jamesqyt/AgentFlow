@@ -9,7 +9,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from scripts import demo_client
+from demo import demo_client
 
 
 def test_supplement_and_replay(monkeypatch, capsys):

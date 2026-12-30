@@ -83,14 +83,14 @@ def tool_message(call: dict, result: ToolExecutionResult) -> ToolMessage:
     if result.status == "partial":
         feedback.update(truncated=result.truncated, skipped=len(data.get("skipped", [])))
 
-    # 工具的返回结果分为三类
-    kind = "feedback"   # 执行反馈：工具失败、没有搜索到结果
+    # 区分原文、外部参考、定位线索和执行反馈，只有原文能作为仓库证据。
+    kind = "feedback"
     if feedback.get("content") or feedback.get("context", "").strip():
-        kind = "source"     # 已读取的原文：读取源码正文、获得 RAG 检索正文
+        kind = "source"
     elif feedback.get("results"):
-        kind = "reference"      # 参考结果
+        kind = "reference"
     elif feedback.get("matches") or feedback.get("files"):
-        kind = "location"   # 调查线索：找到文件、函数定义、引用位置
+        kind = "location"
     feedback["kind"] = kind
 
     # 错误和未执行的调用可能含有未授权字段，只记录错误提示。
@@ -109,7 +109,6 @@ def tool_message(call: dict, result: ToolExecutionResult) -> ToolMessage:
             "error_message": result.error_message,
             "attempts": result.attempts,
             "latency_ms": result.latency_ms,
-            "has_data": kind != "feedback",
         },
     )
 

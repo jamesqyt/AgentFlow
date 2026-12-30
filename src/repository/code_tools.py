@@ -1,4 +1,4 @@
-"""绑定到一个仓库快照的五个只读工具，供 API 和后续 MCP 服务共用。"""
+"""绑定到一个仓库快照的五个只读工具，供 API 和 MCP 服务共用。"""
 
 import ast
 from fnmatch import fnmatchcase
@@ -27,24 +27,30 @@ def source_lines(text: str) -> list[str]:
     return [line.removesuffix("\r") for line in text.removesuffix("\n").split("\n")]
 
 
+def blob_base_url(url: str, commit_sha: str) -> str:
+    """源码和文档引用都固定到完整提交，避免分支更新后链接指向另一版原文。"""
+    if not SHA.fullmatch(commit_sha):
+        raise ValueError("需要完整的 40 位提交 SHA")
+    return f"{canonical_url(url)}/blob/{commit_sha}/"
+
+
+def source_location(base_url: str, path: str, start: int, end: int) -> dict:
+    anchor = f"#L{start}" if start == end else f"#L{start}-L{end}"
+    return {
+        "path": path, "start_line": start, "end_line": end,
+        "url": base_url + quote(path) + anchor,
+    }
+
+
 class CodeTools:
     def __init__(self, repo: GitRepository, url: str, commit_sha: str):
-        if not SHA.fullmatch(commit_sha):
-            raise ValueError("需要完整的 40 位提交 SHA")
         self.repo = repo
         self.sha = commit_sha
-        self.base_url = f"{canonical_url(url)}/blob/{commit_sha}/"
+        self.base_url = blob_base_url(url, commit_sha)
 
     def _result(self, **data) -> dict:
         """每次返回版本信息，确保不同版本的证据不会混淆。"""
         return {"repository_id": str(self.repo.repository_id), "commit_sha": self.sha, **data}
-
-    def _location(self, path: str, start: int, end: int) -> dict:
-        anchor = f"#L{start}" if start == end else f"#L{start}-L{end}"
-        return {
-            "path": path, "start_line": start, "end_line": end,
-            "url": self.base_url + quote(path) + anchor,
-        }
 
     def list_files(self, directory: str = "", depth: int = 2, limit: int = 100,
                    offset: int = 0) -> dict:
@@ -88,7 +94,8 @@ class CodeTools:
         if not selected:
             raise SourceTooLarge("单行内容超过读取上限")
         last = start_line + len(selected) - 1
-        return self._result(**self._location(path, start_line, last), content="\n".join(selected),
+        return self._result(**source_location(self.base_url, path, start_line, last),
+                            content="\n".join(selected),
                             total_lines=len(lines), truncated=last < requested_end,
                             next_line=last + 1 if last < len(lines) else None)
 
@@ -141,7 +148,7 @@ class CodeTools:
                     break
                 content = lines[line - 1]
                 matches.append({
-                    **self._location(path, line, end), "kind": kind,
+                    **source_location(self.base_url, path, line, end), "kind": kind,
                     "preview": content[:PREVIEW_CHARS],
                     "preview_truncated": len(content) > PREVIEW_CHARS,
                 })

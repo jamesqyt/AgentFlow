@@ -4,8 +4,8 @@ import json
 import unittest
 from collections import Counter
 
-from evals.retrieval.corpus import REPOS, ROOT
-from evals.retrieval.runner import MODES, experiment, score, summary
+from experiment.retrieval.corpus import REPOS, ROOT
+from experiment.retrieval.runner import MODES, experiment, score, summary
 from src.rag import compressor, retriever
 from src.tools.schemas import ToolExecutionResult
 

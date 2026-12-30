@@ -13,6 +13,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import ChatOpenAI
 from mcp.shared.memory import create_connected_server_and_client_session
 
+from experiment.repository.run import run_research
 from src.mcp_server.server import execute, mcp, search_docs
 from src.repository.git_provider import SourceNotFound
 from src.tools.manager import ALLOWED, ToolManager, tool_message
@@ -185,7 +186,6 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "partial")
         msg = tool_message({"id": "1", "args": {}}, result)
         self.assertEqual(json.loads(msg.content)["skipped"], 1)
-        self.assertFalse(msg.artifact["has_data"])
         self.assertEqual(msg.artifact["kind"], "feedback")
 
     async def test_schema_type_errors_are_actionable(self):
@@ -225,8 +225,6 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(msg.artifact["sources"], [{"label": "D1", **location}])
 
     async def test_agent_correction(self):
-        from src.agents.workflow import run_research
-
         # 只替换模型响应和网络。真实 Agent 必须把错误传回下一轮，并沿用快照。
         def reply(message):
             return ChatResult(generations=[ChatGeneration(message=message)])
@@ -268,8 +266,6 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("commit_sha", actual)
 
     async def test_agent_stops_without_evidence(self):
-        from src.agents.workflow import run_research
-
         # 每轮换文件，避免重复拦截先于预算生效。收尾时模型即使继续请求也不能执行。
         model = ChatOpenAI(model="demo", api_key="unused")
         for code, limit in [("ACCESS_DENIED", 1), ("SCOPE_MISMATCH", 1), ("INVALID_ARGUMENT", 6)]:

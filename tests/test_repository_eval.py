@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from evals.repository import run
+from experiment.repository import run
 
 
 @pytest.fixture

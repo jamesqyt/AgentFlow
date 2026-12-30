@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from dotenv import dotenv_values
 
-from evals.retrieval.corpus import context, fixed_documents, load, prepare, questions
+from experiment.retrieval.corpus import context, fixed_documents, load, prepare, questions
 from src.rag import compressor, retriever
 
 # 从纯召回逐步加入路由、重排、压缩、动态 Top-K。

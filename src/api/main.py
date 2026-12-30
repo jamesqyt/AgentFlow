@@ -1,4 +1,4 @@
-"""FastAPI application for the multi-agent system.	FastAPI 应用入口"""
+"""AgentFlow 的 FastAPI 应用入口。"""
 
 import asyncio
 import logging
@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 
 import asyncpg
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import FastAPI, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -16,7 +16,6 @@ from src.api.routes.code import router as code_router
 from src.api.routes.repositories import router as repositories_router
 from src.api.routes.tasks import router as tasks_router
 from src.api.routes.tasks import submit_supplement
-from src.api.websocket import websocket_endpoint
 from src.database import connection
 from src.database.crud import HEARTBEAT_SECONDS, recover_stalled_tasks
 
@@ -56,7 +55,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Include routers
 app.include_router(tasks_router)
 app.include_router(repositories_router)
 app.include_router(code_router)
@@ -72,15 +70,5 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 @app.get("/health")
 async def health_check() -> dict[str, str]:
-    """Health check endpoint for container orchestration."""
+    """供容器检查 API 是否正常响应。"""
     return {"status": "healthy"}
-
-
-@app.websocket("/ws/tasks/{task_id}")
-async def ws_task_updates(websocket: WebSocket, task_id: str):
-    """
-    WebSocket endpoint for real-time task status updates.
-
-    Connect to subscribe to updates for a specific task.
-    """
-    await websocket_endpoint(websocket, task_id)

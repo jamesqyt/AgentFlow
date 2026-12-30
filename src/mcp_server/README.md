@@ -9,15 +9,15 @@
 ```powershell
 $repoId = "b22a567c-50fe-43f4-a34d-4465e38ae969"
 $sha = "4842c3478033543b68873f68f5e5205f50eba755"
-docker compose exec worker python -m scripts.demo_mcp_client $repoId $sha --ask "普通调用 search_general 会联网搜索网页吗？"
+docker compose exec worker python -m demo.demo_mcp_client $repoId $sha --ask "普通调用 search_general 会联网搜索网页吗？"
 ```
 
-`--ask` 在 Worker 容器里直接调用与任务接口相同的 [run_workflow](../agents/workflow.py)，会将问题和查询片段发给配置的模型。脚本直接打印调查步骤和回答，不入队、不创建数据库任务。要获得可轮询的任务 ID，请使用 [HTTP 示例客户端](../../scripts/demo_client.py)。
+`--ask` 在 Worker 容器里直接调用与任务接口相同的 [run_workflow](../agents/workflow.py)，会将问题和查询片段发给配置的模型。脚本直接打印调查步骤和回答，不入队、不创建数据库任务。要获得可轮询的任务 ID，请使用 [HTTP 示例客户端](../../demo/demo_client.py)。
 
 省略 `--ask` 可单独检查 MCP 连接和五个源码工具，无需调用大模型。该历史版本中，预期能定位 `search_general` 的第 47 行及 `run_workflow` 的两处调用。
 
 ```powershell
-docker compose exec worker python -m scripts.demo_mcp_client $repoId $sha
+docker compose exec worker python -m demo.demo_mcp_client $repoId $sha
 ```
 
 ## 查询文档并回查原文
@@ -27,8 +27,8 @@ docker compose exec worker python -m scripts.demo_mcp_client $repoId $sha
 按[文档索引说明](../rag/README.md)确认指定提交有生效索引。以下问题针对原版快照的审批文档。检索可能将问题及候选文档发送至配置的外部 Embedding 和 Rerank 服务。
 
 ```powershell
-docker compose exec worker python -m scripts.demo_mcp_client $repoId $sha --query "任务暂停之后如何进行人工审批？"
-docker compose exec worker python -m scripts.demo_mcp_client $repoId $sha --query "如何配置支付宝支付回调？"
+docker compose exec worker python -m demo.demo_mcp_client $repoId $sha --query "任务暂停之后如何进行人工审批？"
+docker compose exec worker python -m demo.demo_mcp_client $repoId $sha --query "如何配置支付宝支付回调？"
 ```
 
 第一条演示会打印压缩正文、命中顺序、章节及原文链接，并调用 read_file 回查首条证据的实际选中区间。第二条在上游示例文档中应返回 empty。未登记版本返回 NOT_FOUND，已登记但没有生效索引返回 INDEX_NOT_READY。索引由 Worker 构建，查询不会触发重建。
@@ -64,7 +64,7 @@ async def investigate(repository_id, commit_sha):
 也可只对一次演示开启联网。先配置搜索密钥并更新 MCP 容器，再使用上面定义的示例快照。
 
 ```powershell
-docker compose exec -e ENABLE_WEB_SEARCH=true worker python -m scripts.demo_mcp_client $repoId $sha --ask "查阅 LangGraph 官方公开文档，再读取仓库源码，解释本项目 MemorySaver 在重启后能否保留检查点。"
+docker compose exec -e ENABLE_WEB_SEARCH=true worker python -m demo.demo_mcp_client $repoId $sha --ask "查阅 LangGraph 官方公开文档，再读取仓库源码，解释本项目 MemorySaver 在重启后能否保留检查点。"
 ```
 
 在独立的 Python 客户端中，使用 `ToolManager(session, context, allow_web=True)` 并调用 `await manager.discover()` 后，可执行 `await manager.execute("web_search", {"query": "Python pathlib", "max_results": 2})`。网页命中标记为 `reference`，不计入仓库证据。未命中返回 `empty`，服务均无法调用时返回 `WEB_SEARCH_FAILED`。
@@ -76,7 +76,7 @@ docker compose exec -e ENABLE_WEB_SEARCH=true worker python -m scripts.demo_mcp_
 ## Docker 测试
 
 ```powershell
-docker compose run --rm --no-deps -T -v "${PWD}/tests:/app/tests:ro" -e PYTHONPATH=/app:/app/tests -e MCP_TEST_REPO=$repoId worker python -m unittest test_mcp_tools test_repository test_code_tools test_web_search
+docker compose run --rm --no-deps -T -v "${PWD}/tests:/app/tests:ro" -v "${PWD}/experiment:/app/experiment:ro" -e PYTHONPATH=/app:/app/tests -e MCP_TEST_REPO=$repoId worker python -m unittest test_mcp_tools test_repository test_code_tools test_web_search
 ```
 
 不指定 MCP_TEST_REPO 时跳过真实仓库协议测试。额外传入 `-e MCP_TEST_DOCS_SHA=<已建索引的上游完整SHA>` 可启用在线文档测试，按上游 README 第 74 至 76 行验证审批示例。测试只读取已登记快照，不创建仓库或索引。

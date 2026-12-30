@@ -25,7 +25,7 @@
 ## 查询
 
 ```bash
-docker compose exec worker python -m scripts.demo_retrieval <repository_id> <commit_sha> "怎样提交一个新任务？"
+docker compose exec worker python -m demo.demo_retrieval <repository_id> <commit_sha> "怎样提交一个新任务？"
 ```
 
 默认自动路由。独立路径和代码符号走关键词，首字母大写的两三个英文词组成的短语也会优先查关键词，
@@ -40,7 +40,7 @@ BM25 直接读取建库时清洗好的正文，保留跨片段代码中的注释
 查看 `data.route` 了解路由，`data.rerank` 记录重排状态、候选数、估算用量和可用的服务端用量。
 重排最多等待 3 秒，受 12 秒总预算约束。超时、缺少配置或响应异常时沿用融合顺序，返回 `partial`
 及 `RERANK_TIMEOUT` 或 `RERANK_UNAVAILABLE`。如需直接对比未重排结果，使用 `--mode hybrid`。
-仅将 `data.context` 传给生成模型。更多用法见[检索评测记录](../../evals/retrieval/README.md)。
+仅将 `data.context` 传给生成模型。更多用法见[检索评测记录](../../experiment/retrieval/README.md)。
 
 ## 上下文压缩与引用
 
@@ -66,7 +66,7 @@ BM25 直接读取建库时清洗好的正文，保留跨片段代码中的注释
 使用以下命令在同一进程重复检索，分别查看两次输出的 `data.cache`、`data.model_calls` 和 `latency_ms`。
 
 ```bash
-docker compose exec worker python -m scripts.demo_retrieval <repository_id> <commit_sha> "怎样提交一个新任务？" --repeat 2
+docker compose exec worker python -m demo.demo_retrieval <repository_id> <commit_sha> "怎样提交一个新任务？" --repeat 2
 ```
 
 | 缓存 | 最大条数 | 有效期 | 复用范围 |
@@ -109,7 +109,7 @@ Worker 成功替换生效批次后，延迟 60 秒回收同一仓库、同一提
 在 Worker 中核对生效索引的文档和向量数量，无需再次请求模型。
 
 ```bash
-docker compose exec worker python -m scripts.demo_document_index <repository_id> <commit_sha>
+docker compose exec worker python -m demo.demo_document_index <repository_id> <commit_sha>
 ```
 
 ## 测试

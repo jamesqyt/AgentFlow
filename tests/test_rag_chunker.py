@@ -24,7 +24,6 @@ class ChunkTests(unittest.TestCase):
             self.assertEqual(chunk.content, "\n".join(lines[chunk.start_line - 1 : chunk.end_line]))
             self.assertEqual(chunk.token_count, count_tokens(chunk.retrieval_text()))
             self.assertLessEqual(chunk.token_count, MAX_TOKENS)
-            self.assertFalse({"content", "body", "layout", "prefix"} & chunk.metadata().keys())
             self.assertEqual(chunk.content.count("\n"), chunk.body.count("\n"))
             self.assertNotIn(str(self.repository_id), chunk.retrieval_text())
             covered.update(range(chunk.start_line, chunk.end_line + 1))
@@ -107,6 +106,7 @@ class ChunkTests(unittest.TestCase):
                 "README.md": "# 说明\n\n内容",
                 "docs/a.MARKDOWN": "# 说明\n\n内容",
                 "evals/README.md": "不应读入",
+                "experiment/REPORT.md": "实验报告不应读入",
                 ".env/config.md": "敏感路径",
                 "empty.md": " ",
                 "binary.md": "a\0b",
@@ -122,8 +122,12 @@ class ChunkTests(unittest.TestCase):
             git("update-ref", "refs/snapshots/" + sha, sha)
             (repo.path / "README.md").write_text("changed")
             result = process_documents(repo, sha)
-            self.assertEqual(result.files_found, 6)
+            self.assertEqual(result.files_found, 7)
             self.assertEqual(result.files_processed, 2)
+            self.assertEqual(
+                {s["path"] for s in result.skipped if s["reason"] == "EXCLUDED"},
+                {"evals/README.md", "experiment/REPORT.md"},
+            )
             self.assertEqual(result.stats["duplicate_chunks"], 1)
             self.assertEqual(
                 {s["reason"] for s in result.skipped},

@@ -11,6 +11,11 @@ DIMENSION = 1024
 BATCH_SIZE = 10     # 表示最多提交10条文本
 
 
+def embedding_hash(version: str, text: str) -> str:
+    """建库复用与检索校验使用同一份模型版本和输入文本摘要。"""
+    return sha256(f"{version}\n{text}".encode()).hexdigest()
+
+
 def valid_vector(vector) -> bool:
     return (
         isinstance(vector, list)

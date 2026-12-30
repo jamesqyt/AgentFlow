@@ -6,12 +6,13 @@ import json
 import os
 from hashlib import sha256
 from pathlib import Path
+from time import perf_counter
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from evals.repository.check import REV
+from experiment.repository.check import REV
 from src.agents.research_agent import TOOL_LIMIT
-from src.agents.workflow import REVIEW_LIMIT, run_research, run_workflow
+from src.agents.workflow import REVIEW_LIMIT, build_report, run_workflow, workflow_session
 from src.tools.manager import ALLOWED
 from src.tools.schemas import ToolContext
 
@@ -40,6 +41,20 @@ USAGE_FIELDS = (
     "total_tokens",
     "duration_ms",
 )
+
+
+async def run_research(
+    prompt: str, context: ToolContext, *, allow_web: bool | None = None
+) -> dict:
+    """A 组只执行初查，在路由和独立复核前结束。"""
+    started = perf_counter()
+    async with workflow_session(prompt, context, allow_web=allow_web) as (workflow, inputs):
+        state = await workflow.ainvoke(inputs, interrupt_after=["research"])
+    report = build_report(state, started)
+    # 沿用正式报告的证据过滤规则，单独记录初查因预算耗尽等原因停止的情况。
+    report.pop("collaboration")
+    report["stop_reason"] = state["research"]["stop_reason"] or report["stop_reason"]
+    return report
 
 
 def configuration(context: ToolContext, workers: int, group: str = "A") -> dict:

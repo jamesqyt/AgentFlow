@@ -1,4 +1,4 @@
-"""源码工具的 HTTP 入口。工具本身不依赖 FastAPI，后续可由 MCP 复用。"""
+"""源码查询的 HTTP 入口，与 MCP 服务共用仓库工具。"""
 
 from typing import Annotated
 from uuid import UUID

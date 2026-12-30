@@ -2,7 +2,7 @@
 
 ## Step 02 · 题集和评分依据
 
-使用提交 `4842c3478033543b68873f68f5e5205f50eba755`。在仓库根目录执行 `python evals/repository/check.py`，校验两组的题目数量、重复问题、必填字段与原始 Git 文件行号范围。校验不评判语义正确性。
+使用提交 `4842c3478033543b68873f68f5e5205f50eba755`。在仓库根目录执行 `python experiment/repository/check.py`，校验两组的题目数量、重复问题、必填字段与原始 Git 文件行号范围。校验不评判语义正确性。
 
 | ID 前缀 | 考察目标 | 开发集 | 验收集 |
 | --- | --- | ---: | ---: |
@@ -62,33 +62,35 @@ S、C 均计入初查和一次路由。自检或复核、补查各最多使用 2
 - 主表按全部 20 题报告各组通过数、未通过数、运行失败或缺失数，按题型分列。两组都取得可判答案才进入配对统计，列出有效对数和排除原因。对每个基准分别计算 **净纠错数 = 基准错且 C 对的题数 − 基准对且 C 错的题数**，附两类题号。两组都错、都对或只改措辞不计纠错。
 - 同时统计过度断言。把缺乏现场依据却断定故障根因、把未读取的原文当作证据列为严重误判。若 C 相对 S 有净收益且未增加严重误判，建议保留条件复核。若优势仅见于某类题，记录适用场景和反例。若证据不足，明确写出未证明收益。有失败时至少复盘一例。样本来自一个固定提交，不外推到所有仓库，不自动修改业务路由。
 
-实现限定在 `evals/repository/`。复用 [run.py](run.py) 的配置校验、结果记录和续跑逻辑。通过[现有工作流](../../src/agents/workflow.py)运行时的节点状态采集初查和路由，不能只靠最终报告里的 `initial_answer` 还原。原文和模型消息只在内存中传递。开发集与验收集分文件保存，逐题原始记录保留在本地。最终脱敏报告放在 Git 可跟踪的位置。独立的 [Step 04-D5 检索评测](../retrieval/README.md)沿用原报告，不计入本次问答通过率。
+实现限定在 `experiment/repository/`。复用 [run.py](run.py) 的配置校验、结果记录和续跑逻辑。通过[现有工作流](../../src/agents/workflow.py)运行时的节点状态采集初查和路由，不能只靠最终报告里的 `initial_answer` 还原。原文和模型消息只在内存中传递。开发集与验收集分文件保存，逐题原始记录保留在本地。最终脱敏报告放在 Git 可跟踪的位置。独立的 [Step 04-D5 检索评测](../retrieval/README.md)沿用原报告，不计入本次问答通过率。
 
 ## Step 06 · A 组单 Agent 基线
 
 [查看实测报告与逐题核验](results/step06-a.md) · [正式基线 JSONL](results/step06-a-final.jsonl)
 
-在项目根目录用 PowerShell 执行。先按[启动说明](../../README.md)导入上述固定提交，确认仓库和文档索引已就绪，替换示例仓库 ID。运行时会向已配置的外部模型发送问题和检索片段，可能产生费用。
+在项目根目录用 PowerShell 执行 `docker compose up -d --build --wait`。在 [Swagger](http://localhost:8000/docs) 的 `POST /api/v1/repositories` 中提交 `{"url":"https://github.com/jamesqyt/AgentFlow","revision":"4842c34"}`。确认仓库为 `READY` 且[文档索引](../../src/rag/README.md)已生效，再将下方示例 ID 换成本机的仓库 ID。运行时会向已配置的外部模型发送问题和检索片段，可能产生费用。
 
 ```powershell
 $repoId = "b22a567c-50fe-43f4-a34d-4465e38ae969"
-New-Item -ItemType Directory -Force -Path ./evals/repository/results | Out-Null
-docker compose run --rm --no-deps -T -v "${PWD}/evals:/app/evals:ro" -v "${PWD}/evals/repository/results:/results" worker python -m evals.repository.run $repoId --output /results/step06-a-local.jsonl
+New-Item -ItemType Directory -Force -Path ./experiment/repository/results | Out-Null
+docker compose run --rm --no-deps -T -v "${PWD}/experiment:/app/experiment:ro" -v "${PWD}/experiment/repository/results:/results" worker python -m experiment.repository.run $repoId --output /results/step06-a-local.jsonl
 ```
 
-脚本只读取 `dev.jsonl` 的开发题。默认 A 组通过 `run_research` 执行单 Agent 初查，每题最多 6 次工具调用、7 次模型调用。运行时只传入 `question` 和固定快照，不入队，不创建任务记录。默认并发 2 题，可用 `--workers 1` 到 `--workers 3` 调整。
+脚本只读取 `dev.jsonl` 的开发题。默认 A 组由[实验脚本](run.py)中的 `run_research` 复用正式工作流，在 `research` 节点结束后中断，不执行路由或复核。每题最多 6 次工具调用、7 次模型调用。运行时只传入 `question` 和固定快照，不入队，不创建任务记录。默认并发 2 题，可用 `--workers 1` 到 `--workers 3` 调整。
 
-- **续跑**　结果按完成顺序逐行写入主机的 `evals/repository/results/step06-a-local.jsonl`。中断后用原命令续跑，只处理尚未写入的题。进行中的请求可能已经计费。配置变更、题号重复或记录截断时停止追加。更换模型服务、索引或实验条件时请换新文件。
+- **续跑**　结果按完成顺序逐行写入主机的 `experiment/repository/results/step06-a-local.jsonl`。中断后用原命令续跑，只处理尚未写入的题。进行中的请求可能已经计费。配置变更、题号重复或记录截断时停止追加。更换模型服务、索引或实验条件时请换新文件。
 - **核对条件**　`config` 记录组别、真实运行标记 `live`、固定快照、模型、工具白名单、每题预算和并发数。`revision` 是开发题、评测入口、`src` 下 Python 源码和去除账号及查询参数的服务地址的摘要。预设模型响应或模拟工具故障的测试单独记录，不计入 A 组。
 - **人工判分**　用 `id` 对照开发题，核验 `answer` 和 `sources`，再看 `open_questions`、`required_inputs` 及 `stop_reason`。按上方三项规则判定，`COMPLETED` 仅表示调查已结束。失败题标记为 `FAILED`，仅记录异常类型，续跑时也跳过。存在失败题时程序退出码为 1。
 - **成本**　`usage` 的 `tool_requests` 是工具请求数，`tool_executions` 是实际执行数，`tool_attempts` 包含重试。另记模型调用数、可获得的 Token 和单题耗时。缺失用量以 `null` 保留。工具摘要见 `steps`，不保存原始参数、原文或错误正文。
 
 ## Step 10–12 · 条件复核功能验证
 
+[最终验证报告](results/step10-12.md) · [六题复测记录](results/step10-12-check.jsonl)
+
 沿用上面的仓库 ID 和服务配置，指定 `--group C` 后调用与任务 API 相同的 `run_workflow`。以下命令只验证六道开发题。结果写入本机目录，不能据此推断整套题目的正确率。
 
 ```powershell
-docker compose run --rm --no-deps -T -v "${PWD}/evals:/app/evals:ro" -v "${PWD}/evals/repository/results:/results" worker python -m evals.repository.run $repoId --group C --ids code_3 code_2 cross_3 docs_3 unknown_1 unknown_3 --output /results/step10-12-local.jsonl
+docker compose run --rm --no-deps -T -v "${PWD}/experiment:/app/experiment:ro" -v "${PWD}/experiment/repository/results:/results" worker python -m experiment.repository.run $repoId --group C --ids code_3 code_2 cross_3 docs_3 unknown_1 unknown_3 --output /results/step10-12-local.jsonl
 ```
 
 - `--ids` 仅接受不重复的开发题号，省略时运行全部 12 题。不同组别或题目集合要使用不同文件。

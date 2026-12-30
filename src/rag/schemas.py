@@ -42,9 +42,6 @@ class DocumentChunk(BaseModel):
         """只在拼接模型输入时去掉首尾占位行，保持原有向量输入不变。"""
         return self.prefix + self.body.strip("\n")
 
-    def metadata(self) -> dict:
-        return self.model_dump(mode="json", exclude={"content", "prefix", "body", "layout"})
-
 
 class ProcessingResult(BaseModel):
     """ 分块检索处理的返回结果"""

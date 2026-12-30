@@ -1,3 +1,4 @@
+# 本地开发时，宿主机端口仅绑定到回环地址。容器间通过服务名访问。
 services:
   # 仅在 Compose 网络内提供向量服务，不阻塞 API 和仓库导入。
   qdrant:
@@ -6,7 +7,7 @@ services:
     volumes:
       - qdrant_data:/qdrant/storage
 
-  # 1. Database Service
+  # PostgreSQL 保存仓库快照、文档片段和诊断记录。
   db:
     image: postgres:15
     restart: always
@@ -15,7 +16,7 @@ services:
       POSTGRES_PASSWORD: password
       POSTGRES_DB: agent_db
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,27 +25,27 @@ services:
       timeout: 5s
       retries: 5
 
-  # 2. Redis Service (Cache & Broker)
+  # Redis 负责 Celery 消息队列和任务结果后端。
   redis:
     image: redis:7
     restart: always
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 30s
       retries: 5
 
-  # 3. API Service (FastAPI)
+  # FastAPI 接收请求，支持本地开发时热重载。
   api:
     build: .  # 根据当前项目目录中的 Dockerfile 构建镜像
     command: uvicorn src.api.main:app --host 0.0.0.0 --port 8000 --reload
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - repository_data:/data/repositories:ro  # API 只能读取 Worker 已导入的仓库
-      - ./src:/app/src  # Hot reloading for code changes
+      - ./src:/app/src
       - ./logs:/app/logs
     env_file:
       - .env
@@ -59,13 +60,13 @@ services:
       timeout: 5s
       retries: 5
 
-  # 4. Worker Service (Celery)
+  # Celery Worker 在本地串行执行任务，便于查看单次调查的日志。
   worker:
     build: .
-    command: celery -A src.worker.celery_app worker --loglevel=info
+    command: celery -A src.worker.celery_app worker --loglevel=info --pool=solo
     volumes:
       - mcp_credentials:/run/agentflow:ro
-      - ./scripts:/app/scripts:ro
+      - ./demo:/app/demo:ro
       - repository_data:/data/repositories
       - ./src:/app/src
       - ./logs:/app/logs

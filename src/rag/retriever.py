@@ -19,14 +19,14 @@ from src.database.models import DocumentChunkRecord, Repository
 from src.rag import cache
 from src.rag.chunker import INDEX_VERSION, count_tokens
 from src.rag.compressor import decisive, excerpts
-from src.rag.embeddings import DIMENSION, EmbeddingClient
+from src.rag.embeddings import DIMENSION, EmbeddingClient, embedding_hash
 from src.rag.indexer import indexes
 from src.rag.keyword import keyword_index, literal_query, short_phrase, split_topic, tokenize
 from src.rag.reranker import RERANK_LIMIT, rerank
 from src.rag.schemas import DocumentChunk
 from src.rag.vector_store import VectorStore
-from src.repository.code_tools import CodeTools
-from src.repository.git_provider import GitRepository, RestrictedPath, check_path
+from src.repository.code_tools import blob_base_url, source_location
+from src.repository.git_provider import RestrictedPath, check_path
 from src.tools.schemas import ToolContext, ToolExecutionResult
 
 # 百炼 v4 在公开示例文档上的起始阈值。不同模型或语料应单独校准。
@@ -209,7 +209,7 @@ def _verified_chunk(index, row):
         return None
     if chunk.chunk_id != row.chunk_id:
         return None
-    digest = sha256(f"{index.embedding_version}\n{chunk.retrieval_text()}".encode()).hexdigest()
+    digest = embedding_hash(index.embedding_version, chunk.retrieval_text())
     return chunk if digest == row.embedding_hash else None
 
 
@@ -397,8 +397,7 @@ class DocumentRetriever:
             if key not in rows or rows[key].embedding_hash != digest:
                 rankings["vector"].pop(key)
                 data["skipped"].append("INVALID_EVIDENCE")
-        repo = GitRepository(ctx.repository_id)
-        tools = CodeTools(repo, url, ctx.commit_sha)
+        base_url = blob_base_url(url, ctx.commit_sha)
         scores = rrf_fusion(rankings)
         candidates = _verified_candidates(index, rows, scores, anchors, deadline, data)
         rerank_scores = {}
@@ -433,7 +432,7 @@ class DocumentRetriever:
             data["context"], data["token_count"] = context, tokens
             data["matches"].append(
                 {
-                    **tools._location(row.path, row.start_line, row.end_line),
+                    **source_location(base_url, row.path, row.start_line, row.end_line),
                     "label": label,
                     "chunk_id": str(key),
                     "source_type": "documentation",
@@ -445,7 +444,7 @@ class DocumentRetriever:
                     "rrf_score": scores[key],
                     "rerank_score": rerank_scores.get(key),
                     "compressed": excerpt != original,
-                    "selected_ranges": [tools._location(row.path, a, b) for a, b in ranges],
+                    "selected_ranges": [source_location(base_url, row.path, a, b) for a, b in ranges],
                     "original_tokens": count_tokens(originals[-1]),
                     "token_count": count_tokens(f"[{label}] {excerpt}"),
                 }

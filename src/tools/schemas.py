@@ -37,7 +37,6 @@ class ToolExecutionResult(BaseModel):
             status = "empty"
         else:
             status = "success"
-        # 调用当前类（cls）的构造函数来创建一个新实例，并把返回
         return cls(tool_name=name, status=status, data=data, truncated=truncated)
 
     @classmethod

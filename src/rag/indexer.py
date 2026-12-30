@@ -3,7 +3,6 @@
 import logging
 import os
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
 from uuid import UUID
 
 import httpx
@@ -12,7 +11,7 @@ from sqlalchemy import delete, func, select, update
 from src.database.connection import get_sync_db
 from src.database.models import DocumentChunkRecord, DocumentIndex, RepositorySnapshot
 from src.rag.chunker import INDEX_VERSION
-from src.rag.embeddings import BATCH_SIZE, DIMENSION, EmbeddingClient
+from src.rag.embeddings import BATCH_SIZE, DIMENSION, EmbeddingClient, embedding_hash
 from src.rag.processor import process_documents
 from src.rag.vector_store import VectorStore, point_id
 from src.repository.git_provider import GitRepository
@@ -82,7 +81,7 @@ def _write_batch(index, chunks, client, store):
     tokens = {}
     for chunk in chunks:
         text = chunk.retrieval_text()
-        key = sha256(f"{client.version}\n{text}".encode()).hexdigest()
+        key = embedding_hash(client.version, text)
         # 构建哈希、向量字典；用于后面的向量缺失判断
         texts[key] = text
         tokens[key] = chunk.token_count
