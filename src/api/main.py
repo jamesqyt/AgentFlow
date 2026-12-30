@@ -1,30 +1,52 @@
 """FastAPI application for the multi-agent system.	FastAPI 应用入口"""
 
+import asyncio
+import logging
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI, WebSocket
+import asyncpg
+from fastapi import FastAPI, Request, WebSocket
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.api.routes.code import router as code_router
 from src.api.routes.repositories import router as repositories_router
 from src.api.routes.tasks import router as tasks_router
+from src.api.routes.tasks import submit_supplement
 from src.api.websocket import websocket_endpoint
-from src.database.connection import close_db, init_db
+from src.database import connection
+from src.database.crud import HEARTBEAT_SECONDS, recover_stalled_tasks
+
+logger = logging.getLogger(__name__)
+
+
+async def _monitor_tasks() -> None:
+    """巡检随 API 一起运行，即使 Worker 已退出、用户没有轮询也能回收任务。"""
+    while True:
+        try:
+            async with connection.async_session_maker.begin() as db:
+                await db.run_sync(recover_stalled_tasks)
+        # 建立连接时，asyncpg 可能直接抛出数据库拒绝连接的异常。
+        except (SQLAlchemyError, asyncpg.PostgresError, asyncpg.InterfaceError, OSError) as exc:
+            logger.warning("任务巡检暂时失败（%s），下一轮重试", type(exc).__name__)
+        await asyncio.sleep(HEARTBEAT_SECONDS)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
-    """
-    Application lifespan manager.
-
-    - Initializes database tables on startup
-    - Closes database connections on shutdown
-    """
-    # Startup
-    await init_db()
-    yield
-    # Shutdown
-    await close_db()
+    """建表完成后开始巡检，退出前先释放巡检占用的数据库连接。"""
+    await connection.init_db()
+    monitor = asyncio.create_task(_monitor_tasks())
+    try:
+        yield
+    finally:
+        monitor.cancel()
+        with suppress(asyncio.CancelledError):
+            await monitor
+        await connection.close_db()
 
 
 app = FastAPI(
@@ -38,6 +60,14 @@ app = FastAPI(
 app.include_router(tasks_router)
 app.include_router(repositories_router)
 app.include_router(code_router)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    # FastAPI 默认将校验失败的输入原样返回，现场日志可能包含未脱敏的凭证。
+    if request.scope.get("endpoint") is submit_supplement:
+        return JSONResponse(status_code=422, content={"detail": "请检查请求标识、版本号和补充材料格式"})
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.get("/health")

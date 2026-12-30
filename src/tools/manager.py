@@ -13,7 +13,8 @@ from mcp.shared.exceptions import McpError
 from src.tools.schemas import ToolContext, ToolExecutionResult
 
 # 远程工具即使通过发现接口返回，也必须在本地白名单内。
-ALLOWED = {"list_files", "read_file", "search_code", "find_definition", "find_references", "search_docs"}
+CODE_TOOLS = {"list_files", "read_file", "search_code", "find_definition", "find_references"}
+ALLOWED = CODE_TOOLS | {"search_docs"}
 WEB_TOOLS = {"web_search"}
 LOCATION_FIELDS = ("path", "start_line", "end_line", "url")
 
@@ -81,15 +82,17 @@ def tool_message(call: dict, result: ToolExecutionResult) -> ToolMessage:
             raise ValueError("原文行号无效")
     if result.status == "partial":
         feedback.update(truncated=result.truncated, skipped=len(data.get("skipped", [])))
-    # 目录和命中预览只负责定位。空文件、零命中的 partial 也没有可用正文。
-    kind = "feedback"
+
+    # 工具的返回结果分为三类
+    kind = "feedback"   # 执行反馈：工具失败、没有搜索到结果
     if feedback.get("content") or feedback.get("context", "").strip():
-        kind = "source"
+        kind = "source"     # 已读取的原文：读取源码正文、获得 RAG 检索正文
     elif feedback.get("results"):
-        kind = "reference"
+        kind = "reference"      # 参考结果
     elif feedback.get("matches") or feedback.get("files"):
-        kind = "location"
+        kind = "location"   # 调查线索：找到文件、函数定义、引用位置
     feedback["kind"] = kind
+
     # 错误和未执行的调用可能含有未授权字段，只记录错误提示。
     args = {} if result.status == "error" else call["args"]
     return ToolMessage(
@@ -112,10 +115,15 @@ def tool_message(call: dict, result: ToolExecutionResult) -> ToolMessage:
 
 
 class ToolManager:
-    def __init__(self, session: ClientSession, context: ToolContext, *, allow_web: bool = False):
+    def __init__(
+        self, session: ClientSession, context: ToolContext, *, allow_web: bool = False, code_only: bool = False
+    ):
         self.session = session
         self.context = context  # 当前绑定的仓库版本
+        # 续查材料只允许在固定快照中查证，防止搜索词外发给网页、向量或重排服务。
         self.allowed = ALLOWED | WEB_TOOLS if allow_web else ALLOWED
+        if code_only:
+            self.allowed = CODE_TOOLS
         self.schemas = {}  # 提供给模型的工具描述
         self.scopes = {}  # 仅由程序注入的参数
 

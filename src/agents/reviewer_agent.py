@@ -27,8 +27,13 @@ REVISE 关键缺口已解决，在 answer 给出简短的完整修正版，标�
 ACCEPT 仅在初稿完整、准确，无需补充新依据或改动任何关键断言时保留初稿。
 只引用已读材料。不要把仓库能查到的代码或文档交给用户查。"""
 
+CONTINUATION_REVIEW = """
+核实初稿是否正确区分源码事实和用户观察。本轮没有读取原文时，仅对依据 U 材料的现场判断、排查建议，
+且没有待核实的源码断言，才可在 JSON 中标注 "observation_only":true 并 ACCEPT 或 REVISE。
+仍缺现场信息用 NEED_INPUT，需要核实代码则查原文或 FOLLOW_UP。"""
 
-def read_review(data: dict) -> tuple[dict, dict | None]:
+
+def read_review(data: dict, *, continuing: bool = False) -> tuple[dict, dict | None]:
     """将模型输出转换成程序认可的复核结果"""
     verdict = data.get("verdict")
     reason = data.get("reason")
@@ -49,7 +54,7 @@ def read_review(data: dict) -> tuple[dict, dict | None]:
     if verdict in ("REVISE", "NEED_INPUT"):
         answer = data.get("answer")
         if isinstance(answer, str) and answer.strip():
-            report = read_answer({**data, "stop_reason": "ANSWER_READY"})
+            report = read_answer({**data, "stop_reason": "ANSWER_READY"}, continuing=continuing)
             if verdict == "NEED_INPUT" and not report["required_inputs"]:
                 return invalid, None
             # 部分模型一边提交修正版一边列出必须补查的缺口。保留修正版，

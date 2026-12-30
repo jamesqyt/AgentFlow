@@ -91,7 +91,13 @@ def create_tables(conn) -> None:
     guard = "IF NOT EXISTS " if postgres else ""
     additions = {
         "document_chunks": {"body": "TEXT", "layout": "JSON"},
-        "tasks": {"investigation": "JSONB" if postgres else "JSON"},
+        "tasks": {
+            "investigation": "JSONB" if postgres else "JSON",
+            "report_version": "INTEGER NOT NULL DEFAULT 0",
+            "active_request_id": "UUID" if postgres else "CHAR(32)",
+            "run_started_at": "TIMESTAMPTZ" if postgres else "DATETIME",
+            "heartbeat_at": "TIMESTAMPTZ" if postgres else "DATETIME",
+        },
     }
     for table, columns in additions.items():
         if not inspector.has_table(table):

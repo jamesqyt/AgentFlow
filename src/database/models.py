@@ -11,6 +11,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # PostgreSQL 使用 JSONB，本地 SQLite 测试使用 JSON。
 JSON_DATA = JSONB(none_as_null=True).with_variant(JSON(none_as_null=True), "sqlite")
+MAX_REPORT_VERSION = 4  # 首次调查 V1，最多成功补充三次。
 
 
 class TaskStatus(enum.StrEnum):
@@ -132,6 +133,11 @@ class Task(Base):
         default=TaskStatus.PENDING.value,
     )
     result: Mapped[str | None] = mapped_column(Text, nullable=True)
+    report_version: Mapped[int] = mapped_column(default=0, server_default="0")
+    active_request_id: Mapped[uuid.UUID | None]
+    # 仅记录正在执行的一轮，不借用已发布报告的 updated_at 计算超时。
+    run_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     investigation: Mapped[dict[str, Any] | None] = mapped_column(JSON_DATA)
     agent_logs: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON_DATA, default=list)
     created_at: Mapped[datetime] = mapped_column(
@@ -150,3 +156,24 @@ class Task(Base):
 
     def __repr__(self) -> str:
         return f"<Task(id={self.id}, status={self.status})>"
+
+
+class TaskRound(Base):
+    """一次补充请求。成功发布新版时才归档旧报告，失败不占用报告版本。"""
+
+    __tablename__ = "task_rounds"
+    __table_args__ = (Index("ix_task_rounds_task_created", "task_id", "created_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    task_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tasks.id"))
+    base_version: Mapped[int]
+    status: Mapped[str] = mapped_column(default=TaskStatus.PENDING.value)
+    supplement: Mapped[str | None] = mapped_column(Text)
+    # 处理后清空材料，仍可用摘要识别同一请求的重放。
+    content_hash: Mapped[str]
+    previous_report: Mapped[dict[str, Any] | None] = mapped_column(JSON_DATA)
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(UTC), server_default=func.now()
+    )
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

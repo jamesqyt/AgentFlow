@@ -8,11 +8,11 @@ AgentFlow 用 LangGraph 协调调查和复核两个 Agent。调查 Agent 先读�
 
 ```mermaid
 flowchart LR
-    User[Swagger 或示例客户端] -->|提交与查询| API[FastAPI]
+    User[Swagger 或示例客户端] -->|提交、补充与查询| API[FastAPI]
     API -->|任务及快照| DB[(PostgreSQL)]
-    API -->|任务 ID| Broker[(Redis)]
+    API -->|任务 ID，补充时附请求 ID| Broker[(Redis)]
     Broker --> Worker[Celery Worker]
-    Worker -->|保存调查结果| DB
+    Worker -->|读取上下文并发布报告| DB
     Worker -->|run_workflow| Agent[LangGraph 工作流]
     Agent <-->|问题与工具反馈| Model[对话模型]
     Agent <-->|ToolManager| MCP[只读 MCP 服务]
@@ -30,6 +30,25 @@ flowchart LR
 
 [命令行直接提问](src/mcp_server/README.md)使用相同的 `run_workflow`，跳过任务入队和持久化，适合观察工具调用。验证完整 HTTP 链路时使用 [demo_client.py](scripts/demo_client.py)。
 
+## 补充材料与报告版本
+
+Step 14 允许用户在已结束的任务上提供运行环境、错误摘要或复现步骤。每次提交都沿用原问题和固定的 Git 快照。等待用户时不占用 Worker，期间重启服务也能继续。`follow_up` 是一次调查内部的自动补查，只有用户另行提交材料才会发起下一轮调查。
+
+1. 首次发布的报告为 V1。`POST /api/v1/tasks/{task_id}/supplements` 接收 `expected_version`、`request_id` 和 `content`。API 核对当前报告版本，在同一事务中登记 `task_rounds`、设置 `tasks.active_request_id` 并将任务转为 `PENDING`。一次只能有一个进行中的请求。同一请求 ID 和相同任务、版本、内容可安全重放。
+2. Worker 按任务及请求 ID 领取本轮，读取上版回答、待确认项、材料需求、历史材料摘要和原文位置。新一轮重新建立模型与 MCP 会话。用户材料以 `U1`、`U2` 等编号标识，历史源码位置带报告版本。用户提供的现象可改变排查顺序，程序提示模型在改变源码判断前重新阅读相关原文。
+3. 续查复用同一张图，初查工具额度从 6 降至 3，路由、复核和补查额度不变。每次续查的工具执行上限为 7 次，对话模型调用上限为 11 次。仅开放 `list_files`、`search_code`、`find_definition`、`find_references` 和 `read_file`，避免将现场材料发给联网搜索、Embedding 或 Rerank 服务。脱敏后的材料仍会交给配置的对话模型。
+4. 成功时，Worker 在同一事务中将旧报告归档到 `task_rounds.previous_report`，更新 `tasks` 中的结果并递增版本，最高 V4。若本轮执行失败，则保留原报告和版本，任务恢复 `COMPLETED`，本次请求标为 `FAILED`。处理结束后清空本轮材料正文，保留校验摘要以识别重放。
+
+最后一次补充时，调查和复核 Agent 会收到报告发布后只读的提示。证据仍有缺口时保留 `NEEDS_USER_INPUT` 和 `required_inputs`，客户端根据 `can_supplement` 展示可自行核实的事项。
+
+`GET /api/v1/tasks/{task_id}` 返回当前执行状态和最近发布的报告。查看 `last_supplement` 确认最近一次补充的结果。`?version=N` 读取指定已发布版本，续查进行时也可查看旧报告。新增字段见下表。
+
+| `investigation` 字段 | 含义 |
+| --- | --- |
+| `diagnosis_update` | `base_version` 是上版编号，`observation_summary` 概括本次材料，`change_reason` 说明为何保留或调整判断 |
+| `sources`、`previous_sources` | 分别列出本轮已读原文和历史位置。同一路径、同一行区间在历史报告中多次出现时，`version` 标明最近一次读取它的历史版本 |
+| `usage`、`cumulative_usage` | 分别统计本轮用量和截至当前版本已发布报告的累计用量 |
+
 ## Step 06 多轮调查
 
 模型从用户问题和已有消息中判断还缺什么，选择一次工具调用或直接回答。程序每轮更新剩余额度，提示模型区分候选位置与原文。规划沿用本轮模型请求，没有单独的规划模型。
@@ -40,10 +59,12 @@ flowchart LR
 
 ## 执行边界与故障处理
 
-- Worker 只领取带快照的 `PENDING` 任务。同一个任务 ID 被重复投递时，只有一次能将状态更新为 `RUNNING`。客户端主动重复提交 POST 会产生新的任务 ID。
-- 领取时数据库暂不可用，Celery 最多再试两次。开始调用模型后不自动重跑整单。模型 HTTP 客户端的连接超时为 10 秒，读取超时为 180 秒，SDK 不自动重发。模型连接和 MCP 会话在一次调查内复用，退出时一起关闭。
+- Worker 只领取待执行的任务，并核对当前请求标识。重复投递同一轮时，只有一次能将状态更新为 `RUNNING`。重复提交 `POST /api/v1/tasks` 会产生新的任务 ID，补充已有任务则复用原 ID。
+- 领取时数据库暂不可用或连接池超时，Celery 沿用原任务和请求 ID 重试，间隔从 3 秒逐次加倍，最高 60 秒，不限制领取重试次数。每次仍需核对状态和版本。开始调用模型后不自动重跑整单。模型 HTTP 客户端的连接超时为 10 秒，读取超时为 180 秒，SDK 不自动重发。模型连接和 MCP 会话在一次调查内复用，退出时一起关闭。
 - 工具参数校验失败时，模型会收到可修正的提示，日志中的 `attempts` 为 0。单次工具请求遇到临时故障最多重试一次。只有实际读到的原文能作为回答来源。
-- 当前没有自动接管机制。数据库持续不可用或 Worker 被强制结束时，任务可能停在 `PENDING` 或 `RUNNING`。排查时先核对任务 ID 和 Worker 日志，避免重复提交产生额外费用。
+- Worker 领取调查时记录 `run_started_at`，独立线程每 30 秒更新 `heartbeat_at`。两者使用数据库时间，均不改变已发布报告的 `updated_at`。模型长时间运行仍可正常发送心跳。
+- API 启动后每 30 秒巡检一次。对超过 5 分钟没有心跳的 `RUNNING` 调查，锁定对应任务后按执行失败处理。首轮标记 `FAILED`，续查保留上一版报告、清空暂存材料并释放本轮占用。新请求使用新的请求 ID，旧 Worker 迟到的结果不会覆盖它。旧版在途任务没有心跳，首次巡检会给它们一个完整的心跳等待窗口。
+- 巡检遇到数据库拒绝连接时记录异常类型，下一轮继续尝试。系统不按排队时长判定失败。如果 Redis 中的消息已经丢失，领取重试无法找回该消息，仍需排查队列和 Worker。
 
 ## 仓库快照与文档索引
 
@@ -91,8 +112,8 @@ flowchart LR
 
 - `investigation.collaboration` 记录路由决定和理由。进入复核时可以对照 `initial_answer`、`review` 和最终的 `result`，通过 `follow_up` 查看是否补查。
 - `collaboration.stages` 记录各阶段用量和可用的停止原因。例如 `research.stop_reason` 为 `BUDGET_EXHAUSTED` 或 `REPEATED_ACTION` 时，初查已停止使用工具，后续仍可复核和补查。
-- `investigation.stop_reason` 表示最终回答的状态。`ANSWER_READY` 表示已有回答，`INSUFFICIENT_EVIDENCE` 表示证据不足，`NEEDS_USER_INPUT` 表示仍需现场材料。后两者也可正常完成任务。待确认问题见 `open_questions`，所需材料见 `required_inputs`。当前没有暂停恢复。
-- 权限拒绝（`ACCESS_DENIED`）或快照不一致（`SCOPE_MISMATCH`）会终止整个工作流，覆盖最终停止原因。此时省略初稿、路由及复核意见，并清空来源。
+- `investigation.stop_reason` 表示最终回答的状态。`ANSWER_READY` 表示已有回答，`INSUFFICIENT_EVIDENCE` 表示证据不足，`NEEDS_USER_INPUT` 表示仍需现场材料。三者均可正常完成任务并支持用户补充。待确认问题见 `open_questions`，所需材料见 `required_inputs`。
+- 权限拒绝（`ACCESS_DENIED`）或快照不一致（`SCOPE_MISMATCH`）会终止整个工作流。首次调查时将其记录为最终停止原因，省略初稿、路由及复核意见，并清空来源。续查遇到这些情况会标记本次请求失败，保留原报告。
 - `investigation.usage` 汇总含独立路由在内的模型调用次数、工具申请数、实际执行数、含重试的尝试数、耗时和对话模型 Token。某轮用量缺失时，对应汇总字段为 `null`。Embedding 和 Rerank 用量另计。
 
 Step 07–09 的原文引用、上下文筛选、证据缺口和执行记录已并入协作流程，暂缓独立 B 组评测。Step 13 计划将条件复核（C 组）与相同预算下的单 Agent 自检对比，统计漏复核、纠错、新增错误、耗时和 Token 用量。

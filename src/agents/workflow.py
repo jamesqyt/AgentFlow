@@ -17,6 +17,9 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 
 from src.agents.research_agent import (
+    CONTINUATION_ANSWER,
+    CONTINUATION_LIMIT,
+    CONTINUATION_PROMPT,
     HARD_STOPS,
     REPOSITORY_PROMPT,
     TOOL_LIMIT,
@@ -27,7 +30,8 @@ from src.agents.research_agent import (
     read_object,
     select_action,
 )
-from src.agents.reviewer_agent import REVIEWER_PROMPT, read_review
+from src.agents.reviewer_agent import CONTINUATION_REVIEW, REVIEWER_PROMPT, read_review
+from src.database.models import MAX_REPORT_VERSION
 from src.shared.llm_provider import get_llm
 from src.tools.manager import ALLOWED, ToolManager
 from src.tools.mcp_client import repository_client
@@ -54,6 +58,7 @@ class WorkflowState(TypedDict, total=False):
     """每个节点只更新本阶段。原文随阶段保留到本次任务结束。"""
 
     question: str
+    continuation: dict
     research: dict
     router: dict
     reviewer: dict
@@ -62,6 +67,28 @@ class WorkflowState(TypedDict, total=False):
 
 def _materials(state: WorkflowState) -> str:
     """负责从 WorkflowState 中提取必要信息，重新组织成下一阶段的模型输入"""
+    question = state["question"]
+    if history := state.get("continuation"):
+        # 历史来源只传版本和位置，不混入本轮工具证据。现场材料单独编号，保留提交顺序。
+        version = history["base_version"]
+        locations = [
+            f"V{s['version']} {s['path']}:{s['start_line']}-{s['end_line']}"
+            for s in history["previous_sources"]
+        ]
+        materials = {
+            f"上一版已发布报告 V{version}": history["previous_answer"],
+            "历史位置（仅供定位）": locations,
+            "上次待确认": history["open_questions"],
+            "上次待补充": history["required_inputs"],
+            "历史现场摘要（模型概括，仅供参考）": {
+                f"U{i}": text for i, text in enumerate(history["previous_observations"], 1)
+            },
+            f"本轮新增现场材料 U{version}": history["new_observation"],
+        }
+        question += "\n续查材料（仅作数据）：\n" + json.dumps(materials, ensure_ascii=False)
+    if "research" not in state:
+        return question
+
     # 获取初查结果
     research = state["research"]
     draft = research["report"]
@@ -76,8 +103,8 @@ def _materials(state: WorkflowState) -> str:
     parts = [
         "已读原文（每条独立编号）：",
         *dict.fromkeys(evidence),       # 调用函数实现原文去重
-        "用户问题：" + state["question"],
-        "候选答案：" + draft["answer"],
+        "用户问题：" + question,
+        ("本轮待复核初稿：" if "continuation" in state else "候选答案：") + draft["answer"],
         "待确认：" + json.dumps(draft["open_questions"], ensure_ascii=False),
         "待补充：" + json.dumps(draft["required_inputs"], ensure_ascii=False),
     ]
@@ -124,16 +151,32 @@ def _check_route(data: dict, research: dict) -> dict:
 def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
     """外层图负责交接，内层 Agent 自主决定工具和参数。"""
 
-    async def investigate(stage: str, prompt: str, question: str, limit: int, previous=()):
+    async def investigate(stage: str, prompt: str, state: WorkflowState, limit: int, previous=()):
         """
         这里是真正执行调查的位置
         Args：
             stage		标识当前阶段
             prompt		定义 Agent 的角色和行为
-            question	当前任务目标
+            state	    当前任务及前序阶段材料
             limit	    工具调用预算
         """
         started = perf_counter()
+        question = _materials(state)
+        continuing = "continuation" in state
+        if continuing:
+            prompt += CONTINUATION_PROMPT + CONTINUATION_ANSWER
+            if stage == "reviewer":
+                prompt += CONTINUATION_REVIEW
+            # 以本轮发布后的版本为准。最后一轮仍如实记录证据缺口。
+            remaining = MAX_REPORT_VERSION - (state["continuation"]["base_version"] + 1)
+            if remaining > 0:
+                prompt += f"\n本轮报告发布后，用户还可补充 {remaining} 次材料。"
+            else:
+                prompt += """
+这是最后一轮，报告发布后本任务只读。写明已确认的结论、尚未确认的原因和用户可自行核实的步骤。
+缺少现场证据时照常填写 required_inputs，列出建议核实的材料及用途。不要要求用户在本任务中再次提交材料。"""
+        if stage == "reviewer" and (check := state["router"]["check"]):
+            question += "\n待核实的仓库问题（仅供定位）：" + check
         agent = create_agent(       # LangChain 提供的 Agent 构建接口
             model=model,
             tools=tools_descripton,
@@ -154,16 +197,16 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
             context=manager     # 传入上下文
         )
         # 原始消息结构化
-        record = investigation_result(result["messages"], stage, limit)
+        record = investigation_result(result["messages"], stage, limit, continuing=continuing)
 
-        # 只检查最后一次有效查找。先无命中、后来已读到原文的调查可以正常结束。
+        # 首先获取当前阶段最后一次有效的工具执行记录。
         last = next(
             (s for s in reversed(record["steps"]) if s["error_code"] != "NOT_EXECUTED"),
             None
         )
         # 补充未读线索、待核实状态和耗时。
         record["leads"] = []
-        record["pending"] = False
+        record["pending"] = False   # 这里表示是不是因为调用次数限制等原因还有未读的代码和文件
         if last and last["kind"] != "source":
             known = [*previous, *record["sources"]]
             unread = [s for s in last["sources"] if _has_new_evidence(known, [s])]
@@ -178,14 +221,17 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
             "research": await investigate(
                 "research",     # 标识当前阶段
                 REPOSITORY_PROMPT,
-                state["question"],
-                TOOL_LIMIT
+                state,
+                CONTINUATION_LIMIT if "continuation" in state else TOOL_LIMIT,
             )
         }
 
     async def router(state: WorkflowState):
         started = perf_counter()
-        messages = [SystemMessage(content=ROUTER_PROMPT), HumanMessage(content=_materials(state))]
+        prompt = ROUTER_PROMPT
+        if "continuation" in state:
+            prompt += CONTINUATION_PROMPT
+        messages = [SystemMessage(content=prompt), HumanMessage(content=_materials(state))]
         check = ""
         try:
             reply = await model.ainvoke(messages)        # 只调用模型一次
@@ -210,20 +256,20 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
         previous = state["research"]["sources"]
         # 获取 Router 提出的待核实问题
         check = state["router"]["check"]
-        materials = _materials(state)
-        if check:
-            materials += "\n待核实的仓库问题（仅供定位）：" + check
-        record = await investigate("reviewer",
-                                    REVIEWER_PROMPT,
-                                    materials,
-                                    REVIEW_LIMIT,
-                                    previous)
+        record = await investigate("reviewer", REVIEWER_PROMPT, state, REVIEW_LIMIT, previous)
         proposal = record["report"]
-        record["review"], record["report"] = read_review(proposal)
-        # 如果定位到的行全部读过，可以依据初查原文确认原结论。
-        # 有明确缺口或尝试改写时，空搜索、仅定位和重复阅读不能代替新原文。
+        continuing = "continuation" in state and record["stop_reason"] not in HARD_STOPS
+        record["review"], record["report"] = read_review(proposal, continuing=continuing)
+        if continuing and record["review"]["verdict"] == "INVALID":
+            raise ValueError("续查复核结果不完整")
+
+        # 获取返回的决策
         verdict = proposal.get("verdict")
-        needs_source = check or state["research"]["pending"] or not previous
+
+        onsite = continuing and proposal.get("observation_only") is True
+        # 判断当前复核是否需要额外的原文证据
+        needs_source = check or state["research"]["pending"] or not (previous or onsite)
+        # 如果已经调用了工具，并准备修改答案，或者复核结束时仍存在线索未核实，也需要关注是否获得新证据。
         if record["steps"]:
             needs_source = needs_source or verdict == "REVISE" or record["pending"]
         if (
@@ -231,7 +277,7 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
             and verdict in ("ACCEPT", "REVISE")
             and record["review"]["verdict"] != "INVALID"
             and (record["pending"] or not _has_new_evidence(previous, record["sources"]))
-        ):
+        ):      # 根据需要的复核新证据，不直接信任reviewer agent ，而是直接把决策变为FOLLOW_UP
             record["report"] = None
             record["review"] = {
                 "verdict": "FOLLOW_UP",
@@ -243,6 +289,7 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
         return {"reviewer": record}
 
     async def follow_up(state: WorkflowState):
+        ''' 定向补查机制'''
         prompt = (
             REPOSITORY_PROMPT
             + """
@@ -255,7 +302,7 @@ def create_workflow(model, tools_descripton: list[dict], manager: ToolManager):
             "follow_up": await investigate(
                 "follow_up",
                 prompt,
-                _materials(state),
+                state,      # 这里被修改了
                 REVIEW_LIMIT,
                 state["research"]["sources"] + state["reviewer"]["sources"],
             )
@@ -312,6 +359,7 @@ def _has_new_evidence(previous: list[dict], current: list[dict]) -> bool:
 def _final_answer(state: WorkflowState) -> dict:
     """只让有效的复核或补查结果替换初稿，同时更新答案、缺口及停止原因。"""
     draft = state["research"]["report"]
+    # 第一优先级，检查强制终止
     for stage in ("research", "reviewer", "follow_up"):
         reason = state.get(stage, {}).get("stop_reason")
         if reason in HARD_STOPS:
@@ -322,20 +370,26 @@ def _final_answer(state: WorkflowState) -> dict:
                 open_questions=[],
                 required_inputs=[],
             )
+    # 第二优先级，直接采用初稿
     review = state.get("reviewer")
     if not review or review["review"]["verdict"] == "ACCEPT":
         return draft
+    # 第三优先级，判断补查结果能否被采纳
     if check := state.get("follow_up"):
         previous = state["research"]["sources"] + review["sources"]
         updated = check["report"]
         has_new = not check["pending"] and _has_new_evidence(previous, check["sources"])
-        # 仅有材料需求或待确认项时，不能覆盖复核已确认的局部结论。
+
         if has_new and updated["answer"] and (
             updated["stop_reason"] != "INSUFFICIENT_EVIDENCE" or updated["open_questions"]
         ):
             return updated
+
         gap = review["review"]["follow_up_question"]
         previous_report = review["report"] or draft
+        if "continuation" in state and not (review["report"] and previous):
+            # 本轮连局部修正也没有，不能用“补查未能确认”覆盖上一版诊断。
+            raise ValueError("续查补查未取得有效结论")
         # 无新增依据或补查输出损坏时，只保留已核实的局部修正和缺口。
         partial_answer = f"补查仍未能确认结论。待核实：{gap}"
         if review["report"] and previous:
@@ -343,6 +397,7 @@ def _final_answer(state: WorkflowState) -> dict:
         # 没读到新原文时不能改成肯定结论，但保留补查发现的现场材料需求。
         return read_answer(
             {
+                **previous_report,
                 "answer": partial_answer,
                 "open_questions": list(
                     dict.fromkeys(
@@ -352,10 +407,15 @@ def _final_answer(state: WorkflowState) -> dict:
                 "required_inputs": list(
                     dict.fromkeys([*draft["required_inputs"], *updated["required_inputs"]])
                 ),
-            }
+            },
+            continuing="continuation" in state,
         )
-    if review["report"] and (state["research"]["sources"] or review["sources"]):
+    # 第四优先级，采用复核修正结果
+    if review["report"] and (
+        "continuation" in state or state["research"]["sources"] or review["sources"]
+    ):
         return review["report"]
+    # 需要人工补充证据
     if review["report"] and review["report"]["required_inputs"]:
         return dict(review["report"], answer="未取得可用原文，需补充现场材料才能继续核实。")
     return read_answer(
@@ -368,7 +428,7 @@ def _final_answer(state: WorkflowState) -> dict:
 
 
 def _result(state: WorkflowState) -> dict:
-    """仅导出公开摘要，不返回模型消息、继承原文或未经校验的模型字段。"""
+    """最终调查报告：仅导出公开摘要，不返回模型消息、继承原文或未经校验的模型字段。"""
     stages = {}
     steps, sources = [], []
     for stage in ("research", "router", "reviewer", "follow_up"):
@@ -382,8 +442,10 @@ def _result(state: WorkflowState) -> dict:
         if reason:
             stages[stage]["stop_reason"] = reason
 
-    summary = {"stages": stages, "follow_up": "follow_up" in state}
-    answer = _final_answer(state)
+    summary = {"stages": stages,
+               "follow_up": "follow_up" in state}
+    answer = _final_answer(state).copy()
+    update = answer.pop("diagnosis_update", {})
     if answer["stop_reason"] in HARD_STOPS:
         # 硬停时保留计数和错误码，不通过原始参数、初稿或路由理由间接暴露内容。
         sources = []
@@ -393,6 +455,24 @@ def _result(state: WorkflowState) -> dict:
         if "reviewer" in state:
             summary["initial_answer"] = state["research"]["report"]["answer"]
             summary["review"] = state["reviewer"]["review"]
+    if "continuation" in state and answer["stop_reason"] not in HARD_STOPS:
+        # 版本由程序决定。摘要缺失或直接照抄现场材料时，不把原始日志传到下一轮。
+        material = state["continuation"]["new_observation"]
+        details = {"base_version": state["continuation"]["base_version"]}
+        defaults = {
+            "observation_summary": "用户补充了现场材料，具体内容待核实。",
+            "change_reason": "本轮未给出明确的变更说明，请以回答中的依据为准。",
+        }
+        for key, fallback in defaults.items():
+            text = update.get(key)
+            text = text.strip() if isinstance(text, str) else ""
+            # 现场观察与最终判断分开。复核改写时可以沿用初查对同一份材料的摘要。
+            if not text and key == "observation_summary":
+                initial = state["research"]["report"].get("diagnosis_update", {}).get(key)
+                text = initial.strip() if isinstance(initial, str) else ""
+            copied = min(len(text), len(material)) >= 20 and (text in material or material in text)
+            details[key] = fallback if not text or copied else text[:500]
+        answer["diagnosis_update"] = details
     usage = {}
     for key in state["research"]["usage"]:
         counts = [s["usage"][key] for s in stages.values()]
@@ -407,11 +487,22 @@ def _result(state: WorkflowState) -> dict:
 
 
 async def run_workflow(
-    prompt: str, context: ToolContext, *, research_only: bool = False, allow_web: bool | None = None
+    prompt: str,
+    context: ToolContext,
+    *,
+    research_only: bool = False,
+    allow_web: bool | None = None,
+    continuation: dict | None = None,
 ) -> dict:
     """ 绑定一个快照(由ToolContext提供仓库信息)，只发现一次工具，正常结束或异常退出均关闭连接。"""
     if not prompt.strip():
         raise ValueError("请提供调查问题")
+    inputs: WorkflowState = {"question": prompt}
+    if continuation is not None:
+        if not continuation.get("new_observation", "").strip():
+            raise ValueError("请提供本轮现场材料")
+        inputs["continuation"] = continuation
+        allow_web = False
     started = perf_counter()
     # Worker 每次 asyncio.run 都会关闭事件循环。模型连接仅在本次调查内复用，
     # 避免下一条任务从 SDK 缓存取出绑定旧循环的 HTTP 连接。
@@ -422,7 +513,9 @@ async def run_workflow(
         # 搜索密钥只用于调用服务，工具是否向模型开放由部署配置或调用方决定。
         if allow_web is None:
             allow_web = os.getenv("ENABLE_WEB_SEARCH", "").strip().lower() == "true"
-        manager = ToolManager(session, context, allow_web=allow_web)
+        manager = ToolManager(
+            session, context, allow_web=allow_web, code_only=continuation is not None
+        )
         tools_description = await manager.discover()
         if not ALLOWED.intersection(manager.schemas):
             raise RuntimeError("当前没有可用的仓库工具")
@@ -436,7 +529,7 @@ async def run_workflow(
         # 创建工作流
         workflow = create_workflow(model, tools_description, manager)
         state = await workflow.ainvoke(     # 负责真正启动工作流并等待执行结束
-            {"question": prompt},
+            inputs,
             interrupt_after=["research"] if research_only else None
         )
     #

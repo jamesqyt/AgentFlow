@@ -43,6 +43,16 @@ class ToolManagerTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse({"repository_id", "commit_sha"} & params["properties"].keys())
         self.assertNotIn("web_search", self.manager.schemas)
 
+    async def test_continuation_is_code_only(self):
+        # 即使部署允许联网，续查也不能通过直接调用绕过工具清单。
+        manager = ToolManager(self.session, self.context, allow_web=True, code_only=True)
+        await manager.discover()
+        self.assertEqual(set(manager.schemas), ALLOWED - {"search_docs"})
+        for name in ("search_docs", "web_search"):
+            result = await manager.execute(name, {"query": "日志片段"})
+            self.assertEqual((result.error_code, result.attempts), ("ACCESS_DENIED", 0))
+        self.session.call_tool.assert_not_called()
+
     async def test_docs_arguments(self):
         for key in ("repository_id", "commit_sha", "mode", "top_k", "max_tokens"):
             result = await self.manager.execute("search_docs", {"query": "审批", key: "x"})

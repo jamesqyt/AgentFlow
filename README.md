@@ -1,6 +1,6 @@
 # AgentFlow · 只读代码仓库调查助手
 
-导入公开 GitHub 仓库，选定一次提交，然后提问。调查 Agent 追踪调用、阅读源码和检索文档。初查后，模型独立判断是否交给复核 Agent 验证。若仍缺关键依据，调查 Agent 可以定向补查一轮。你可以打开回答附带的 GitHub 链接，在同一版本核对原文。
+导入公开 GitHub 仓库，选定一次提交，然后提问。调查 Agent 追踪调用、阅读源码和检索文档。初查后，模型独立判断是否交给复核 Agent 验证。若仍缺关键依据，调查 Agent 可以定向补查一轮。你可以打开回答附带的 GitHub 链接核对原文，也可以在同一任务中补充脱敏日志或复现步骤，对比诊断前后的变化。
 
 例如，原版项目的 `search_general` 名称像一个网页搜索工具。要确认普通调用做了什么，可以顺着它对 `llm_research` 的调用读到模型请求。
 
@@ -15,7 +15,7 @@ if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 - 在 `.env` 中配置 `LLM_BASE_URL`、`LLM_MODEL` 和 `LLM_API_KEY`。使用支持工具调用的 OpenAI 兼容模型。问题和工具读取的片段会发给该模型。
 - 可选的[联网搜索](src/mcp_server/README.md#公开网页搜索)默认关闭。设置 `ENABLE_WEB_SEARCH=true` 并配置 `TAVILY_API_KEY` 或 `SERPAPI_API_KEY` 后，模型可自主查询公开资料。搜索词会发给第三方，请勿在启用时提交私有代码、密钥或敏感日志。
 - 只查源码时可设 `RAG_AUTO_INDEX=false`。默认开启文档索引，需要按[文档检索说明](src/rag/README.md)配置 `EMBED_*` 和 `RERANK_*`。索引和检索可能把文档片段及查询发给外部服务并产生费用。
-- **从旧版升级时**，先在旧服务处理完排队、执行中和待审批的任务。旧审批依赖 Worker 进程内的检查点。升级后历史任务只读，无法恢复旧审批。
+- **从旧版升级时**，先在旧服务处理完排队、执行中和待审批的任务。旧审批依赖 Worker 进程内的检查点，升级后无法恢复。已有仓库调查是否支持补充，以任务详情的 `can_supplement` 为准。
 
 ```powershell
 docker compose up -d --build
@@ -83,7 +83,45 @@ HTTP 202 响应包含 `task_id` 和 `status`。用 `GET /api/v1/tasks/{task_id}`
 
 查看 `investigation.stop_reason` 判断结论是否完整。`NEEDS_USER_INPUT` 表示调查已结束，仍需提供 `required_inputs` 列出的脱敏材料。`open_questions` 列出待确认事项。
 
-在 `investigation.collaboration` 中，`route` 说明为何直接返回或进入复核，`review` 记录复核意见，`follow_up` 表示是否补查。即使初查阶段出现 `BUDGET_EXHAUSTED`，后续复核仍可能解决问题。各阶段用量见 `collaboration.stages`，总用量见 `investigation.usage`。详见[多智能体协作](ARCHITECTURE.md#多智能体协作)。
+在 `investigation.collaboration` 中，`route` 说明为何直接返回或进入复核，`review` 记录复核意见，`follow_up` 表示是否补查。即使初查阶段出现 `BUDGET_EXHAUSTED`，后续复核仍可能解决问题。各阶段用量见 `collaboration.stages`，本轮用量见 `investigation.usage`。详见[多智能体协作](ARCHITECTURE.md#多智能体协作)。
+
+### 4. 在原任务上补充材料
+
+以第 1 步导入的仓库为例，先调查旧版人工审批为何无法恢复。拿到 V1 报告后，再提供一条模拟现场记录。`report_version` 表示诊断报告版本，仓库提交始终不变。
+
+```powershell
+docker compose exec worker python -m scripts.demo_client $repo.id $repo.commit_sha "人工审批后恢复工作流找不到检查点，可能是什么原因？" --base-url http://api:8000
+$task = Read-Host "粘贴上面查询地址末尾的任务 ID"
+$request = [guid]::NewGuid()
+"initial_task_id=A resume_task_id=B worker_before=P1 worker_after=P2 error=checkpoint_missing" | docker compose exec -T worker python -m scripts.demo_client --task-id $task --version 1 --supplement - --request-id $request --base-url http://api:8000
+```
+
+客户端等待 V2 发布，打印新结论、材料摘要、判断变化及来源。对比两份报告时，可以留意任务 ID 不一致会如何影响排查顺序。用下面两条命令分别查看 V1 和最新进度。
+
+```powershell
+docker compose exec worker python -m scripts.demo_client --task-id $task --version 1 --base-url http://api:8000
+docker compose exec worker python -m scripts.demo_client --task-id $task --base-url http://api:8000
+```
+
+Docker、本机和 Swagger 三种提交方式任选一种。本机可用 `python scripts/demo_client.py --task-id $task --version 1 --supplement ./detail.txt` 从 UTF-8 文件读取材料。每次最多 8000 字符。**请先移除凭证、个人信息和其他敏感内容。** 服务端只做基础脱敏，材料仍会发送给配置的对话模型。补充调查禁用联网搜索和文档向量检索。服务仅用于可信环境。
+
+在 Swagger 中使用 `POST /api/v1/tasks/{task_id}/supplements`，提交以下 JSON。`expected_version` 填最新已读报告版本，`request_id` 每次新补充生成一个 UUID。
+
+```json
+{
+  "expected_version": 1,
+  "request_id": "40ae8f12-050e-49c1-9137-97b51ebfa79b",
+  "content": "initial_task_id=A resume_task_id=B worker_before=P1 worker_after=P2"
+}
+```
+
+- 提交前用 `GET /api/v1/tasks/{task_id}` 查看 `can_supplement` 和 `remaining_supplements`。V1 最多再成功补充三次。指定 `?version=1` 可随时只读查看已发布的 V1。
+- HTTP 202 返回这次请求的状态和 `target_version`。网络中断时，沿用相同的任务、请求 ID、版本和内容重试即可，不会重复执行。遇到 HTTP 409 时先查询最新进度，检查是否已有其他请求、版本过期或请求 ID 冲突。
+- 查询最新进度时，核对 `last_supplement.request_id` 和 `last_supplement.status`。若补充失败，原报告仍为 `COMPLETED`，失败原因见 `last_supplement.error`。解决问题后，用新的请求 ID 重新提交。
+- Worker 领取调查时若暂时连不上数据库，任务保持 `PENDING`，Celery 会自动重试，间隔最长 60 秒。数据库恢复后无需重新提交。若一直处于排队状态，请检查 Worker、Redis 和数据库连接。
+- Worker 执行期间若异常退出，API 会在心跳中断约 5 分钟后结束这一轮。首次调查失败可重新创建任务，续查失败时可沿用原版本再次补充。正常运行的慢任务不会因为执行时间长而被回收。
+- V4 发布后任务只读。若仍显示 `NEEDS_USER_INPUT`，表示部分结论还缺现场依据，客户端会列出“建议进一步核实”的事项，当前任务不再接受新材料。
+- 新报告的 `investigation.diagnosis_update` 给出材料摘要和判断变化。`sources` 只列本轮已读原文，`previous_sources` 按版本标明历史位置，`cumulative_usage` 汇总已发布报告的用量。详见[补充材料与报告版本](ARCHITECTURE.md#补充材料与报告版本)。
 
 ## 开发与验证
 
