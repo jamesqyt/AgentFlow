@@ -4,10 +4,18 @@
 
 ## 直接提问或检查工具
 
-按[启动说明](../../README.md)导入原版仓库并确认 `READY`。将示例 UUID 换成本机登记的仓库 ID。以下命令都在项目根目录的同一个 PowerShell 窗口中执行。
+以下示例用到的 `search_general` 和人工审批流程来自 AgentFlow 的[历史提交 `4842c34`](https://github.com/jamesqyt/AgentFlow/tree/4842c3478033543b68873f68f5e5205f50eba755)。如果只导入了首页案例的 `784ec85`，还需导入这个历史快照，无需切换本地分支。
+
+在 [Swagger UI](http://127.0.0.1:8000/docs) 中调用 `POST /api/v1/repositories`，提交以下请求体。
+
+```json
+{"url": "https://github.com/jamesqyt/AgentFlow", "revision": "4842c34"}
+```
+
+复制响应中的 `id`，用它查询 `GET /api/v1/repositories/{repository_id}`。确认 `status` 为 `READY` 且 `commit_sha` 以 `4842c34` 开头后，在项目根目录打开 PowerShell，按提示粘贴该 ID。后续命令沿用同一个窗口。
 
 ```powershell
-$repoId = "b22a567c-50fe-43f4-a34d-4465e38ae969"
+$repoId = Read-Host "请输入仓库 ID"
 $sha = "4842c3478033543b68873f68f5e5205f50eba755"
 docker compose exec worker python -m demo.demo_mcp_client $repoId $sha --ask "普通调用 search_general 会联网搜索网页吗？"
 ```

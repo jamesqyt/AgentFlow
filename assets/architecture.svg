@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 846" width="1280" height="846" role="img" aria-labelledby="title desc">
+  <title id="title">AgentFlow 仓库调查架构</title>
+  <desc id="desc">客户端通过 FastAPI 提交任务和查询报告。Redis 将任务交给 Celery Worker。Worker 使用 LangGraph 编排初查、路由、复核及补查，通过 ToolManager 访问独立 MCP 服务。PostgreSQL 保存业务数据，Git 保存快照，Qdrant 保存文档向量。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="9" markerHeight="9" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 9 4 0 8Z" fill="#415a71"/>
+    </marker>
+    <marker id="green" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 10 5 0 10Z" fill="#08786d"/>
+    </marker>
+    <style>
+      text {font-family:"Segoe UI",Arial,"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#142e47}
+      .brand {font-size:33px;font-weight:700}
+      .title {font-size:26px;font-weight:700}
+      .name {font-size:22px;font-weight:600}
+      .body {font-size:20px;fill:#425d72}
+      .note {font-size:18px;fill:#415a71}
+      .teal {fill:#06685f}
+      .blue {fill:#234c98}
+      .card {fill:white;stroke:#bdccda;stroke-width:1.6}
+      .edge {fill:none;stroke:#415a71;stroke-width:2.4;stroke-linejoin:round;marker-end:url(#arrow)}
+      .data {fill:none;stroke:#08786d;stroke-width:2.4;stroke-linejoin:round;marker-end:url(#green)}
+      .icon {fill:none;stroke:currentColor;stroke-width:2.6;stroke-linejoin:round;stroke-linecap:round}
+    </style>
+  </defs>
+  <rect width="1280" height="846" rx="24" fill="#f5f8fc"/>
+  <g transform="translate(42 29)">
+    <path d="M3 32 19 4 37 32M3 32H37" stroke="#1c4c91" fill="none" stroke-width="4.5"/>
+    <circle cx="19" cy="5" r="7" fill="#2454a3"/><circle cx="4" cy="32" r="7" fill="#2454a3"/>
+    <circle cx="36" cy="32" r="7" fill="#079985"/>
+  </g>
+  <text x="101" y="60" class="brand">AgentFlow</text>
+  <path d="M306 30V64" stroke="#becddc" stroke-width="2"/>
+  <text x="330" y="58" class="name">仓库调查架构</text>
+  <path d="M851 48h44" class="edge"/><text x="910" y="55" class="note">调用与投递</text>
+  <path d="M1050 48h44" class="data"/><text x="1110" y="55" class="note teal">数据访问</text>
+  <path d="M40 89H1240" stroke="#d5e0ea" stroke-width="1.5"/>
+
+  <!-- 左侧是 HTTP 入口和消息队列。查询报告直接访问业务库。 -->
+  <g text-anchor="middle">
+    <rect x="40" y="122" width="246" height="108" rx="15" class="card"/>
+    <text x="163" y="167" class="title">开发者</text>
+    <text x="163" y="201" class="body">Swagger / HTTP 客户端</text>
+    <path d="M163 230V309" class="edge"/>
+    <text x="182" y="277" class="note" text-anchor="start">提交 · 轮询</text>
+    <rect x="40" y="310" width="246" height="112" rx="15" class="card"/>
+    <text x="163" y="356" class="title">FastAPI</text>
+    <text x="163" y="392" class="body">仓库 · 任务 · 报告</text>
+    <path d="M163 422V509" class="edge"/>
+    <text x="182" y="474" class="note" text-anchor="start">任务标识</text>
+    <rect x="40" y="510" width="246" height="112" rx="15" class="card"/>
+    <text x="163" y="556" class="title">Redis</text>
+    <text x="163" y="592" class="body">Celery 消息队列</text>
+    <path d="M286 365H324V707" class="data"/>
+    <path d="M286 566H316Q324 553 332 566H389" class="edge" style="stroke:#f5f8fc;stroke-width:10;marker-end:none"/>
+    <path d="M286 566H316Q324 553 332 566H389" class="edge"/>
+    <text x="246" y="675" class="note teal">任务与报告</text>
+  </g>
+
+  <!-- 节点表示执行阶段。两个 Agent 独立构造消息，按需复核。 -->
+  <rect x="390" y="122" width="472" height="500" rx="19" fill="#e8f0ff" stroke="#8faee4" stroke-width="1.8"/>
+  <text x="418" y="168" class="title blue">Celery Worker</text>
+  <text x="418" y="202" class="body">导入快照 · 构建索引 · 执行调查</text>
+  <rect x="414" y="228" width="424" height="222" rx="14" fill="white" stroke="#b0c8ee" stroke-width="1.5"/>
+  <text x="438" y="266" class="name blue">LangGraph</text>
+  <text x="812" y="265" text-anchor="end" class="note">同一快照 · 独立上下文</text>
+  <path d="M439 281H813" stroke="#d5e0f0"/>
+  <path d="M447 308V415" stroke="#88a8de" stroke-width="2.5" stroke-dasharray="4 4"/>
+  <g fill="#3063b3">
+    <circle cx="447" cy="310" r="6"/><circle cx="447" cy="346" r="6"/>
+    <circle cx="447" cy="382" r="6"/><circle cx="447" cy="418" r="6"/>
+  </g>
+  <g class="body">
+    <text x="468" y="317">Research Agent</text><text x="812" y="317" text-anchor="end">自主初查</text>
+    <text x="468" y="353">Router</text><text x="812" y="353" text-anchor="end">直接交付或复核</text>
+    <text x="468" y="389">Reviewer Agent</text><text x="812" y="389" text-anchor="end">按需独立复核</text>
+    <text x="468" y="425">Follow-up</text><text x="812" y="425" text-anchor="end">最多补查一次</text>
+  </g>
+  <path d="M626 450V490" class="edge"/>
+  <rect x="414" y="491" width="424" height="107" rx="14" fill="#214988"/>
+  <text x="438" y="534" class="name" style="fill:white">ToolManager</text>
+  <text x="438" y="569" class="body" style="fill:#e1ecff">发现工具 · 注入快照 · 校验证据范围</text>
+  <path d="M626 622V707" class="data"/>
+  <text x="646" y="675" class="note teal">写入快照、索引与报告</text>
+
+  <!-- 右侧依赖由 Worker 调用，MCP 不接收模型密钥。 -->
+  <path d="M838 251H966" class="edge"/>
+  <text x="914" y="233" text-anchor="middle" class="note">推理</text>
+  <rect x="967" y="122" width="273" height="156" rx="15" class="card"/>
+  <text x="991" y="167" class="title">LLM API</text>
+  <text x="991" y="204" class="body">OpenAI 兼容接口</text>
+  <text x="991" y="241" class="body">工具选择 · 分析与判断</text>
+  <rect x="967" y="328" width="273" height="294" rx="15" fill="#e1f5ef" stroke="#78bdb0" stroke-width="1.8"/>
+  <text x="991" y="374" class="title teal">MCP Server</text>
+  <text x="991" y="408" class="body teal">Streamable HTTP</text>
+  <path d="M991 430H1216" stroke="#a0d5c9" stroke-width="1.5"/>
+  <text x="991" y="470" class="name teal">源码查询</text><text x="1216" y="470" class="body teal" text-anchor="end">5 项</text>
+  <text x="991" y="510" class="name teal">文档检索</text><text x="1216" y="510" class="body teal" text-anchor="end">RAG</text>
+  <text x="991" y="550" class="name teal">网页搜索</text><text x="1216" y="550" class="body teal" text-anchor="end">可选</text>
+  <text x="991" y="592" class="note teal">续查仅开放源码工具</text>
+  <path d="M838 546H966" class="edge"/>
+  <text x="914" y="528" class="note" text-anchor="middle">MCP</text>
+  <path d="M1104 622V707" class="data"/>
+  <text x="1084" y="675" text-anchor="end" class="note teal">读取与召回</text>
+
+  <!-- 三类存储组成共享数据层。 -->
+  <rect x="40" y="708" width="1200" height="106" rx="15" class="card"/>
+  <path d="M465 728V794M853 728V794" stroke="#d5e0ea" stroke-width="1.6"/>
+  <g class="icon" color="#0b776c" transform="translate(72 739)">
+    <ellipse cx="20" cy="7" rx="19" ry="7"/><path d="M1 7V37A19 7 0 0 0 39 37V7M1 22A19 7 0 0 0 39 22"/>
+  </g>
+  <g class="icon" color="#0b776c" transform="translate(500 739)">
+    <path d="M6 11V33M6 27Q6 22 22 22T38 11"/><circle cx="6" cy="6" r="5"/><circle cx="6" cy="38" r="5"/><circle cx="38" cy="6" r="5"/>
+  </g>
+  <g class="icon" color="#0b776c" transform="translate(886 739)">
+    <path d="m5 12 17 10 17-10M22 22V43M4 12 22 2 40 12V33L22 43 4 33Z"/>
+  </g>
+  <text x="135" y="753" class="name">PostgreSQL</text>
+  <text x="135" y="787" class="body">任务、报告版本、文档原文</text>
+  <text x="568" y="753" class="name">Git 裸仓库</text>
+  <text x="568" y="787" class="body">按提交固定的只读快照</text>
+  <text x="952" y="753" class="name">Qdrant</text>
+  <text x="952" y="787" class="body">向量与片段标识</text>
+</svg>
